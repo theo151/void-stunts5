@@ -64,7 +64,7 @@ namespace VoidStunts
             car.Place(safeP, safeYaw, 1.0f); car.fuel = Mathf.Max(car.fuel, .5f); air = null; airT = 0; onRespawn?.Invoke();
         }
 
-        public Vector3 launchFrom = new(1e6f, 0, 0);
+        public Vector3 launchFrom = new(1e6f, 0, 0); public static bool launchEnabled = true;
         public void Tick(float dt)
         {
             clock += dt; if (crashT > 0) crashT -= dt;
@@ -155,6 +155,7 @@ namespace VoidStunts
                 var rel = pos - p.c; float al = rel.x * p.d.x + rel.z * p.d.z, sd = rel.x * p.d.z - rel.z * p.d.x;
                 if (Mathf.Abs(al) < p.l / 2 + 1 && Mathf.Abs(sd) < p.w / 2 + .6f && Mathf.Abs(rel.y) < 2.5f)
                 {
+                    if (p.target.HasValue && !launchEnabled) { p.cool = .6f; onToast?.Invoke("LAUNCH PAD LOCKED · BUY A LAUNCH PASS AT THE VINE YARD"); continue; }
                     if (p.target.HasValue)
                     {
                         // sky launch: whatever way you roll on, it throws you on an arc that lands on its target

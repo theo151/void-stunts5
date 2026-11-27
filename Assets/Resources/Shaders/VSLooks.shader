@@ -19,7 +19,7 @@ Shader "VoidStunts/Looks"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
             float _VS_From, _VS_To, _VS_WipeR, _VS_Flash, _VS_LineAmt;
-            float4 _VS_WipeC; float4 _VS_Volt; float _VS_Pixel; float4 _VS_Mist; float4 _VS_MistC; float _VS_LookAmt;
+            float4 _VS_WipeC; float4 _VS_Volt; float _VS_Pixel; float4 _VS_Mist; float4 _VS_MistC; float _VS_LookAmt; float _VS_Lightning;
 
             static float2 RES; static float DPR;
             static float3 COL; static float LINE, L, SKY, VOLTM, R;
@@ -59,51 +59,77 @@ Shader "VoidStunts/Looks"
                 return best;
             }
 
+            // ---------- shared painters ----------
+            float eyeD(float2 uv) { return 1. / rz(uv); }
+            // a cell's average colour (3×3 taps): stable pixels, no texture grain or shimmer
+            float3 cellAvg(float2 cc, float cell)
+            {
+                float3 a = 0; float q = cell / 3.;
+                [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) a += sceneAt((cc + float2(x, y) * q) / RES);
+                return a / 9.;
+            }
+            // brush smear along a slowly turning flow field; near things (the car, the road at your wheels) are barely touched
+            float3 smear(float2 px, float len, out float2 dir, out float near)
+            {
+                near = 1. - smoothstep(9., 45., eyeD(px / RES));
+                float fa = vn(px / (46. * DPR)) * 6.2832 + vn(px / (130. * DPR)) * 3.;
+                dir = float2(cos(fa), sin(fa)) * 2.1 * DPR * len * (1. - near * .85);
+                float3 acc = 0; [unroll] for (int i = -3; i <= 3; i++) acc += sceneAt((px + dir * (float)i) / RES); return acc / 7.;
+            }
+            float3 ramp4(float q, float3 p0, float3 p1, float3 p2, float3 p3) { return q < .34 ? lerp(p0, p1, q / .34) : q < .68 ? lerp(p1, p2, (q - .34) / .34) : lerp(p2, p3, (q - .68) / .32); }
+            float3 oil(float2 px, float2 uv, float3 p0, float3 p1, float3 p2, float3 p3, float3 skyLo, float3 skyHi, float3 accent)
+            {
+                float2 dir; float near; float3 acc = smear(px, 1., dir, near);
+                float l = lum(acc), q = floor(l * 5. + .5) / 5.; q = lerp(q, l, .45);
+                float3 c = lerp(ramp4(q, p0, p1, p2, p3), acc * float3(1.06, .98, .9), .3);
+                float sn = vn(px / (70. * DPR) + float2(_Time.y * .015, 0.));
+                c = lerp(c, lerp(skyLo, skyHi, smoothstep(.2, 1., uv.y)) + (sn - .5) * .08, SKY);
+                float stroke = vn(float2(dot(px, float2(dir.y, -dir.x)) / (1.6 * DPR), dot(px, dir) / (14. * DPR + .001)));
+                c *= .95 + stroke * .09 * (1. - near); c += (vn(px / (1.4 * DPR)) - .5) * .035 * (1. - near);
+                c = lerp(c, p0 * .7, LINE * .5 * (1. - SKY) * (.55 + .45 * vn(px / (5. * DPR))));
+                c = lerp(c, accent, VOLTM * .8);
+                // keep the car and the road at your wheels sharp and in their own colours, just warmed into the painting
+                float3 crisp = COL * lerp(float3(1., 1., 1.), (p2 + p3) * .55, .18);
+                return lerp(c, (crisp - .5) * 1.06 + .5, near * .78);
+            }
+            float3 pixelOut(float3 c, float2 cc, float cell, float3 ink, float amt)
+            {
+                // outlines from depth only (never from texture), so the road doesn't crawl
+                float d0 = rz(cc / RES), dx = rz((cc + float2(cell, 0.)) / RES), dy = rz((cc + float2(0., cell)) / RES);
+                float edge = step(.12, (abs(d0 - dx) + abs(d0 - dy)) / d0) * (1. - isSky(cc / RES));
+                return lerp(c, ink, edge * amt);
+            }
+
             float3 look(float m, float2 px, float2 uv)
             {
                 float3 volt = _VS_Volt.rgb;
-                if (m > 8.5) { // PIXEL — 16-bit dusk
-                    float cell = 3. * DPR; float2 cid = floor(px / cell), cc = (cid + .5) * cell;
-                    float3 s = sceneAt(cc / RES); float sk = isSky(cc / RES);
-                    float3 g = lerp(s * float3(1.02, .95, 1.08), s * s * float3(1.1, .9, 1.2) + float3(.04, .02, .08), .35);
-                    g = lerp(g, lerp(float3(.98, .72, .6), float3(.34, .27, .5), smoothstep(.3, 1., cc.y / RES.y)) * (.92 + .1 * lum(s)), sk * .7);
-                    g += (bayer(cid) / 16. - .47) * .09;
-                    float3 c = pal16(g);
-                    float l0 = lum(s), lx = lum(sceneAt((cc + float2(cell, 0.)) / RES)), ly = lum(sceneAt((cc + float2(0., cell)) / RES));
-                    float d0 = rz(cc / RES), dx = rz((cc + float2(cell, 0.)) / RES), dy = rz((cc + float2(0., cell)) / RES);
-                    float edge = max(step(.16, abs(l0 - lx) + abs(l0 - ly)), step(.12, (abs(d0 - dx) + abs(d0 - dy)) / d0)) * (1. - sk);
-                    c = lerp(c, float3(.05, .045, .11), edge * .85);
-                    return lerp(c, float3(.83, 1., 0.), voltOf(s) * .9);
-                }
                 if (m < .5) return lerp(COL, float3(.07, .07, .07), LINE * .2 * _VS_LineAmt); // STUDIO
-                if (m < 1.5) { // DRAFT
-                    float3 paper = lerp(float3(.95, .947, .935), float3(.86, .857, .845), smoothstep(.2, 1.15, R));
-                    float g1 = 12. * DPR; float2 l1 = abs(fmodp(px + g1 * .5, g1) - g1 * .5);
-                    float g2 = 60. * DPR; float2 l2 = abs(fmodp(px + g2 * .5, g2) - g2 * .5);
-                    paper *= 1. - (1. - smoothstep(0., .8 * DPR, min(l1.x, l1.y))) * .045 - (1. - smoothstep(0., .9 * DPR, min(l2.x, l2.y))) * .07;
-                    float sh = 1. - L, sp = 5.5 * DPR;
-                    float a1 = abs(frac((px.x + px.y) / sp) - .5) * sp, a2 = abs(frac((px.x - px.y) / sp) - .5) * sp;
-                    float hatch = (1. - smoothstep(.35 * DPR, .9 * DPR, a1)) * smoothstep(.38, .48, sh) + (1. - smoothstep(.35 * DPR, .9 * DPR, a2)) * smoothstep(.6, .7, sh);
-                    float ink = saturate(LINE * 1.3 + hatch * .5) * (1. - SKY);
-                    float3 c = lerp(paper, float3(.1, .1, .115), ink);
-                    return lerp(c, volt, VOLTM * .92);
+                if (m < 1.5) // OIL · DUSK
+                    return oil(px, uv, float3(.1, .15, .16), float3(.24, .36, .37), float3(.71, .52, .3), float3(.95, .88, .72), float3(.9, .78, .58), float3(.33, .47, .5), float3(.93, .47, .2));
+                if (m < 2.5) // OIL · ROSE — tuned to EMBER
+                    return oil(px, uv, float3(.13, .08, .15), float3(.42, .24, .35), float3(.87, .5, .47), float3(.99, .87, .74), float3(.98, .66, .55), float3(.46, .3, .5), float3(.98, .55, .7));
+                if (m < 3.5) // GOUACHE — flat opaque paint that keeps the scene's own colours
+                {
+                    float2 dir; float near; float3 acc = smear(px, .7, dir, near);
+                    float3 hsvq = floor(acc * 7. + .5) / 7.; float3 c = lerp(hsvq, acc, .3);
+                    c = lerp(c, lerp(c, float3(lum(c), lum(c), lum(c)), -.15), 1.);   // a little richer
+                    float paper = vn(px / (2.2 * DPR)) * .5 + vn(px / (9. * DPR)) * .5; c *= .965 + paper * .06 * (1. - near);
+                    c = lerp(c, c * float3(.35, .3, .38), LINE * .45 * (1. - SKY));
+                    return lerp(c, (COL - .5) * 1.05 + .5, near * .75);
                 }
-                if (m < 2.5) { // RISO
-                    float3 paper = float3(.955, .937, .9);
-                    float cell = 5.2 * DPR;
-                    float2 q = rotA(px, .7071, .7071), cq = (floor(q / cell) + .5) * cell, cpx = rotAi(cq, .7071, .7071);
-                    float3 s = sceneAt(cpx / RES); float ls = smoothstep(.12, .92, lum(s));
-                    float rad = sqrt(saturate(1. - ls)) * cell * .6;
-                    float k = (1. - smoothstep(rad - .6 * DPR, rad + .6 * DPR, length(q - cq))) * (1. - SKY);
-                    float3 c = paper * lerp(.8, 1., lerp(smoothstep(.1, .9, L), 1., SKY));
-                    c = lerp(c, float3(.13, .13, .15), k * .92);
-                    float2 q2 = rotA(px + float2(1.3 * DPR, -.9 * DPR), .966, .259), cq2 = (floor(q2 / cell) + .5) * cell;
-                    float3 s2 = sceneAt(rotAi(cq2, .966, .259) / RES);
-                    float rv = sqrt(voltOf(s2)) * cell * .62, kv = 1. - smoothstep(rv - .6 * DPR, rv + .6 * DPR, length(q2 - cq2));
-                    c = lerp(c, volt * float3(.98, .97, .9), max(kv * .95, VOLTM * .55));
-                    return lerp(c, float3(.08, .08, .08), LINE * .85 * (1. - SKY));
+                if (m < 4.5) // IMPASTO — thick strokes catching the light
+                {
+                    float2 dir; float near; float3 acc = smear(px, 1.7, dir, near);
+                    float2 nrm = float2(dir.y, -dir.x) / max(length(dir), 1e-3) * 2. * DPR;
+                    float relief = lum(sceneAt((px + nrm) / RES)) - lum(sceneAt((px - nrm) / RES));
+                    float ridge = vn(float2(dot(px, nrm) / (2.4 * DPR * DPR), dot(px, dir) / (22. * DPR + .001)));
+                    float3 c = acc * float3(1.05, .99, .93);
+                    c *= 1. + (relief * 1.4 + (ridge - .5) * .22) * (1. - near) * (1. - SKY * .6);
+                    c = floor(c * 9. + .5) / 9. * .35 + c * .65;
+                    c = lerp(c, c * .45, LINE * .45 * (1. - SKY));
+                    return lerp(c, (COL - .5) * 1.05 + .5, near * .78);
                 }
-                if (m < 3.5) { // GRAPHITE
+                if (m < 5.5) { // GRAPHITE
                     float3 bg = lerp(float3(.2, .2, .205), float3(.11, .11, .115), smoothstep(0., 1.05, R));
                     float gc = 9. * DPR; float2 gg = fmodp(px + gc * .5, gc) - gc * .5;
                     bg += (1. - smoothstep(.5 * DPR, 1.05 * DPR, length(gg))) * .075 * (1. - smoothstep(.45, 1.15, R) * .7);
@@ -111,62 +137,40 @@ Shader "VoidStunts/Looks"
                     c = lerp(c, float3(.93, .93, .93), LINE * .7 * (1. - SKY));
                     return lerp(c, COL, max(VOLTM, smoothstep(.93, 1., L)));
                 }
-                if (m < 4.5) { // MATRIX
-                    float cell = 7. * DPR; float2 cid = floor(px / cell), cc = (cid + .5) * cell;
-                    float3 s = sceneAt(cc / RES); float ls = lum(s), vs = voltOf(s);
-                    float rad = (.14 + .38 * ls) * cell;
-                    float k = 1. - smoothstep(rad - .6 * DPR, rad + .6 * DPR, length(px - cc));
-                    return lerp(float3(.035, .035, .035), lerp(float3(.94, .94, .94) * (.35 + .65 * ls), volt, vs), k);
+                if (m < 6.5 || m > 8.5) { // PIXEL · DUSK (16 colours, light ordered dither) and PIXEL · CHUNKY (bigger cells, no dither)
+                    bool chunky = m > 8.5; float cell = (chunky ? 5. : 3.) * DPR; float2 cid = floor(px / cell), cc = (cid + .5) * cell;
+                    float3 s = cellAvg(cc, cell); float sk = isSky(cc / RES);
+                    float3 g = lerp(s * float3(1.02, .95, 1.08), s * s * float3(1.1, .9, 1.2) + float3(.04, .02, .08), .35);
+                    g = lerp(g, lerp(float3(.98, .72, .6), float3(.34, .27, .5), smoothstep(.3, 1., cc.y / RES.y)) * (.92 + .1 * lum(s)), sk * .7);
+                    if (!chunky) g += (bayer(cid) / 16. - .47) * .05;
+                    float3 c = pal16(g);
+                    c = pixelOut(c, cc, cell, float3(.05, .045, .11), .85);
+                    return lerp(c, float3(.83, 1., 0.), voltOf(s) * .9);
                 }
-                if (m < 5.5) { // OIL
-                    float fa = vn(px / (46. * DPR)) * 6.2832 + vn(px / (130. * DPR)) * 3.;
-                    float2 dir = float2(cos(fa), sin(fa)) * 2.1 * DPR;
-                    float3 acc = 0; [unroll] for (int i = -3; i <= 3; i++) acc += sceneAt((px + dir * (float)i) / RES); acc /= 7.;
-                    float l = lum(acc), q = floor(l * 5. + .5) / 5.; q = lerp(q, l, .45);
-                    float3 p0 = float3(.1, .15, .16), p1 = float3(.24, .36, .37), p2 = float3(.71, .52, .3), p3 = float3(.95, .88, .72);
-                    float3 ramp = q < .34 ? lerp(p0, p1, q / .34) : q < .68 ? lerp(p1, p2, (q - .34) / .34) : lerp(p2, p3, (q - .68) / .32);
-                    float3 c = lerp(ramp, acc * float3(1.06, .98, .86), .22);
-                    float sn = vn(px / (70. * DPR) + float2(_Time.y * .015, 0.));
-                    float3 sky = lerp(float3(.9, .78, .58), float3(.33, .47, .5), smoothstep(.2, 1., uv.y)) + (sn - .5) * .1;
-                    c = lerp(c, sky, SKY);
-                    float stroke = vn(float2(dot(px, float2(dir.y, -dir.x)) / (1.6 * DPR), dot(px, dir) / (14. * DPR)));
-                    c *= .94 + stroke * .1; c += (vn(px / (1.4 * DPR)) - .5) * .045;
-                    c = lerp(c, float3(.07, .09, .1), LINE * .6 * (1. - SKY) * (.55 + .45 * vn(px / (5. * DPR))));
-                    return lerp(c, float3(.93, .47, .2), VOLTM * .85);
+                if (m < 7.5) { // PIXEL · SOFT — the scene's own colours in flat steps, no dither, outlines only on silhouettes
+                    float cell = 3. * DPR; float2 cid = floor(px / cell), cc = (cid + .5) * cell;
+                    float3 s = cellAvg(cc, cell);
+                    float Y = dot(s, float3(.25, .5, .25)), Co = dot(s, float3(.5, 0., -.5)), Cg = dot(s, float3(-.25, .5, -.25));
+                    Y = floor(Y * 14. + .5) / 14.; Co = floor(Co * 10. + .5) / 10.; Cg = floor(Cg * 10. + .5) / 10.;
+                    float3 c = saturate(float3(Y + Co - Cg, Y + Cg, Y - Co - Cg));
+                    return pixelOut(c, cc, cell, c * float3(.3, .26, .36), .9);
                 }
-                if (m < 6.5) { // GHOST
-                    float2 off = (uv - .5) * .006;
-                    float lr = lum(sceneAt(uv + off)), lb = lum(sceneAt(uv - off));
-                    float3 g = float3(.03, .08, .08) + float3(.22, .7, .62) * pow(L, 1.25) * .85;
-                    g += float3(lr - L, 0., lb - L) * .7;
-                    g = lerp(g, lerp(float3(.015, .035, .04), float3(.05, .13, .13), smoothstep(.3, 1., uv.y)), SKY * .9);
-                    float gc = 24. * DPR; float2 gl = abs(fmodp(px + gc * .5, gc) - gc * .5);
-                    g += (1. - smoothstep(0., .8 * DPR, min(gl.x, gl.y))) * .025 * SKY;
-                    g = lerp(g, float3(.45, 1., .9), LINE * .8 * (1. - SKY));
-                    g *= .9 + .1 * sin(px.y / DPR * 1.5708);
-                    g += smoothstep(.985, 1., sin(uv.y * PI * 1.2 - _Time.y * .9)) * .035;
-                    return lerp(g, float3(1., .66, .2), VOLTM * .95);
-                }
-                if (m < 7.5) { // VINYL
-                    float2 o2 = float2(DPR * 2.6, DPR * 2.6) / RES; float w0 = rz(uv);
-                    float sil2 = (abs(rz(uv + float2(o2.x, 0.)) - rz(uv - float2(o2.x, 0.))) + abs(rz(uv + float2(0., o2.y)) - rz(uv - float2(0., o2.y)))) / w0;
-                    float thick = max(LINE, smoothstep(.06, .14, sil2));
-                    float3 c = L < .3 ? float3(.16, .15, .18) : L < .58 ? float3(.55, .53, .6) : L < .86 ? float3(.86, .84, .88) : float3(.99, .98, .98);
-                    c = lerp(c, float3(1., .5, .7), VOLTM);
-                    c = lerp(c, lerp(float3(.97, .86, .9), float3(.82, .83, .93), smoothstep(.2, 1., uv.y)), SKY);
-                    return lerp(c, float3(.07, .065, .08), saturate(thick * 1.3) * (1. - SKY));
-                }
-                { // GLYPH
-                    float cell = 6. * DPR; float2 cid = floor(px / cell), cc = (cid + .5) * cell;
-                    float3 s = sceneAt(cc / RES); float ls = lum(s), sk = isSky(cc / RES);
-                    float rad = sqrt(saturate(1. - smoothstep(.12, .96, ls))) * cell * .5 * (1. - sk);
-                    float k = 1. - smoothstep(rad - .55 * DPR, rad + .55 * DPR, length(px - cc));
-                    float3 c = lerp(float3(.966, .962, .955), float3(.075, .075, .075), k);
-                    c -= (1. - smoothstep(.4 * DPR, .9 * DPR, length(px - cc))) * .05 * SKY;
-                    c = lerp(c, float3(.075, .075, .075), LINE * .92 * (1. - SKY));
-                    return lerp(c, float3(.84, .09, .13), max(VOLTM, voltOf(s) * k) * .95);
+                { // PIXEL · NEON — a night palette: deep navy and teal, hot magenta and volt highlights, glowing outlines
+                    float cell = 3. * DPR; float2 cid = floor(px / cell), cc = (cid + .5) * cell;
+                    float3 s = cellAvg(cc, cell); float l = lum(s);
+                    static const float3 P[8] = { float3(.03, .03, .08), float3(.06, .08, .18), float3(.1, .2, .3), float3(.15, .38, .45), float3(.55, .2, .55), float3(.95, .35, .65), float3(.98, .8, .7), float3(.83, 1., .1) };
+                    float t = saturate(l * 1.15) * 6.; int i = (int)floor(t + .5); i = clamp(i, 0, 6);
+                    float warm = saturate((s.r - s.b) * 3.);
+                    float3 c = (i >= 4 && warm < .3) ? P[3] : P[i];
+                    if (warm > .45 && l > .35) c = P[5];
+                    c = lerp(c, P[1] * 1.2 + float3(.02, .02, .05) * (cc.y / RES.y), isSky(cc / RES) * .8);
+                    c = pixelOut(c, cc, cell, float3(.25, .85, .85), .6);
+                    return lerp(c, P[7], voltOf(s));
                 }
             }
+
+            // how much of each look shows: paintings and pixels in full (they protect the car themselves), graphite a touch softer
+            float lookAmt(float m) { return m < .5 ? .6 : (m > 4.5 && m < 5.5) ? .8 : 1.; }
 
             half4 Frag(Varyings input) : SV_Target
             {
@@ -188,8 +192,7 @@ Shader "VoidStunts/Looks"
                 float el = abs(lum(sceneAt(uv - float2(o.x, 0.))) - lum(sceneAt(uv + float2(o.x, 0.)))) + abs(lum(sceneAt(uv - float2(0., o.y))) - lum(sceneAt(uv + float2(0., o.y))));
                 LINE = saturate(max(smoothstep(.01, .04, crease) * nearW, smoothstep(.05, .16, sil)) + smoothstep(.2, .4, el) * .3);
                 // looks are a seasoning, not a replacement: blend them back toward the real frame
-                float amt = _VS_LookAmt > 0 ? _VS_LookAmt : .4;
-                float3 c = _VS_From < .5 ? lerp(COL, look(0., px, uv), .6) : lerp(COL, look(_VS_From, px, uv), amt);
+                float3 c = lerp(COL, look(_VS_From, px, uv), lookAmt(_VS_From));
                 if (_VS_Mist.x > 0 && SKY < .5)
                 {
                     // height mist: exponential density below _VS_Mist.y, integrated along the view ray (camera → pixel)
@@ -219,12 +222,13 @@ Shader "VoidStunts/Looks"
                 if (_VS_WipeR > 0.)
                 {
                     float dd = distance(px, _VS_WipeC.xy), w = 1. - smoothstep(_VS_WipeR - 22. * DPR, _VS_WipeR, dd);
-                    if (w > 0.) c = lerp(c, _VS_To < .5 ? COL : lerp(COL, look(_VS_To, px, uv), amt), w);
+                    if (w > 0.) c = lerp(c, lerp(COL, look(_VS_To, px, uv), lookAmt(_VS_To)), w);
                     float ring = 1. - smoothstep(0., 1.4 * DPR, abs(dd - _VS_WipeR + 11. * DPR));
                     c = lerp(c, _VS_Volt.rgb, ring * .35);
                 }
                 if (_VS_From > .5 || _VS_WipeR > 0.) c *= lerp(.95, 1., smoothstep(1.25, .45, length((uv - .5) * float2(asp * .9, 1.))));
                 c = lerp(c, float3(1, 1, 1), _VS_Flash * .15);
+                c = lerp(c, float3(.86, .9, 1.), _VS_Lightning * (.1 + .3 * SKY));   // distant lightning lights the clouds most
                 if (!PIX) c += (h12(px + frac(_Time.y) * 91.) - .5) * .01;
                 return half4(SRGBToLinear(saturate(c)), 1);
             }

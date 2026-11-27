@@ -9,7 +9,7 @@ namespace VoidStunts
     {
         public struct Preset
         {
-            public string name; public Color top, mid, hor, fog, sun, windowTint; public float sunI, fogDensity, cloud, stars, windowGlow, exposure, bloom, mist, mistH; public Vector3 dir;
+            public string name; public Color top, mid, hor, fog, sun, windowTint; public float sunI, fogDensity, cloud, stars, windowGlow, exposure, bloom, mist, mistH, rain; public Vector3 dir;
         }
         public static readonly Preset[] PRESETS = {
             new Preset { name = "STUDIO", top = H("#8e8e8b"), mid = H("#b3b3af"), hor = H("#c9c9c5"), fog = H("#c4c4c0"), sun = H("#fffaf2"), sunI = 2.6f, fogDensity = .0011f, dir = new Vector3(-.42f, .78f, -.46f), cloud = .2f, windowGlow = .25f, windowTint = H("#ffd2a0"), exposure = 0f, bloom = .35f },
@@ -19,10 +19,12 @@ namespace VoidStunts
             new Preset { name = "HAZE", top = H("#d6d6d2"), mid = H("#e0e0dc"), hor = H("#ebebe7"), fog = H("#e5e5e1"), sun = H("#ffffff"), sunI = 1.6f, fogDensity = .0045f, dir = new Vector3(-.2f, .9f, -.3f), cloud = .1f, windowGlow = .2f, windowTint = H("#ffd2a0"), exposure = .05f, bloom = .3f },
             // EMBER: the dusk.png frame — low sun straight down the start straight, rose haze, warm windows, deep plum overhead
             new Preset { name = "EMBER", top = H("#3a2b4c"), mid = H("#a9607a"), hor = H("#f4a274"), fog = H("#c27a80"), sun = H("#ff9c6c"), sunI = 2.1f, fogDensity = .0021f, dir = new Vector3(.28f, .25f, .93f), cloud = .5f, windowGlow = 1.7f, windowTint = H("#ffb27a"), exposure = .2f, bloom = .85f, mist = .014f, mistH = 20 },
+            // RAIN: a soaked evening — slate sky, every surface wet and mirroring the neon, rain streaks, distant lightning
+            new Preset { name = "RAIN", top = H("#1a222d"), mid = H("#36414e"), hor = H("#6a7784"), fog = H("#4a5664"), sun = H("#aabcd2"), sunI = .6f, fogDensity = .0032f, dir = new Vector3(-.3f, .55f, .4f), cloud = 1f, windowGlow = 2.3f, windowTint = H("#ffc48a"), exposure = .3f, bloom = 1f, mist = .016f, mistH = 22, rain = 1 },
         };
         static Color H(string h) { ColorUtility.TryParseHtmlString(h, out var c); return c; }
 
-        public Light sun; public Material sky; public int current = 1;
+        public Light sun; public Material sky; public int current = 1; public static float Rain, MistHOverride;
         ReflectionProbe probe; VolumeProfile profile; Bloom bloom; ColorAdjustments color; Vignette vig;
 
         public void Init()
@@ -49,14 +51,14 @@ namespace VoidStunts
 
         public void Apply(int i)
         {
-            current = i; var p = PRESETS[i];
+            current = i; var p = PRESETS[i]; Rain = p.rain; Shader.SetGlobalFloat("_VS_Wet", p.rain);
             sky.SetColor("_Top", p.top); sky.SetColor("_Mid", p.mid); sky.SetColor("_Hor", p.hor); sky.SetColor("_SunColor", p.sun);
             sky.SetVector("_SunDir", p.dir.normalized); sky.SetFloat("_Cloud", p.cloud); sky.SetFloat("_Stars", p.stars);
             sun.color = p.sun; sun.intensity = p.sunI; sun.transform.rotation = Quaternion.LookRotation(-p.dir.normalized);
             RenderSettings.fogColor = p.fog; RenderSettings.fogDensity = p.fogDensity;
             Shader.SetGlobalFloat("_VS_WindowGlow", p.windowGlow);
             // low valley mist: glowing haze pooled below the decks (VSLooks), lit by the horizon colour
-            Shader.SetGlobalVector("_VS_Mist", new Vector4(p.mist, p.mistH, 11, 0)); Shader.SetGlobalColor("_VS_MistC", Color.Lerp(p.fog, p.hor, .55f) * 1.08f); Shader.SetGlobalColor("_VS_WindowTint", p.windowTint);
+            Shader.SetGlobalVector("_VS_Mist", MistHOverride > 0 ? new Vector4(Mathf.Max(p.mist, .02f), MistHOverride, 16, 0) : new Vector4(p.mist, p.mistH, 11, 0)); Shader.SetGlobalColor("_VS_MistC", Color.Lerp(p.fog, p.hor, .55f) * 1.08f); Shader.SetGlobalColor("_VS_WindowTint", p.windowTint);
             color.postExposure.Override(p.exposure); bloom.intensity.Override(p.bloom);
             DynamicGI.UpdateEnvironment(); probe.RenderProbe();
         }

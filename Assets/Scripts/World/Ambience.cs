@@ -16,7 +16,7 @@ namespace VoidStunts
         public Camera cam; public bool petals;
         Mesh body, tail, head, petal, bird;
         readonly Matrix4x4[] bufB = new Matrix4x4[1023], bufT = new Matrix4x4[1023];
-        Vector3[] pp, pv; const int PETALS = 220; System.Random rng = new(99);
+        Vector3[] pp, pv; const int PETALS = 220, RAIN = 700; Vector3[] rp; Mesh streak; static Material rainMat; float boltT = 6, bolt; System.Random rng = new(99);
         float R() => (float)rng.NextDouble();
 
         public void Init(Camera c)
@@ -26,7 +26,8 @@ namespace VoidStunts
             tail = Box(new[] { (new Vector3(0, .05f, -2.21f), new Vector3(.85f, .05f, .02f)) });
             head = Box(new[] { (new Vector3(-.6f, .02f, 2.21f), new Vector3(.18f, .05f, .02f)), (new Vector3(.6f, .02f, 2.21f), new Vector3(.18f, .05f, .02f)), (new Vector3(0, -.4f, 0), new Vector3(.55f, .02f, 1.3f)) });
             petal = Quad(.16f, .12f); bird = Bird();
-            pp = new Vector3[PETALS]; pv = new Vector3[PETALS];
+            pp = new Vector3[PETALS]; pv = new Vector3[PETALS]; rp = new Vector3[RAIN]; streak = Quad(.018f, 1.15f);
+            if (rainMat == null) { rainMat = new Material(Lib.Emissive) { name = "Rain", enableInstancing = true }; rainMat.SetColor("_BaseColor", new Color(.62f, .68f, .76f)); rainMat.SetFloat("_Intensity", .75f); rainMat.SetFloat("_FarDim", 0); }
         }
 
         /// <summary>A traffic lane: a closed polyline flown at a steady speed by <paramref name="cars"/> hover cars (negative speed flies it backwards).</summary>
@@ -82,7 +83,7 @@ namespace VoidStunts
                 }
             if (n > 0) Graphics.RenderMeshInstanced(new RenderParams(Lib.Ink) { worldBounds = big, shadowCastingMode = ShadowCastingMode.Off }, bird, 0, bufT, n);
             // petals: a drifting box of them around the camera, wrapped so the air is always full
-            if (petals)
+            if (petals && Atmos.Rain < .5f)
             {
                 var wind = new Vector3(1.4f + Mathf.Sin(t * .3f) * .8f, -.9f, .6f);
                 for (int i = 0; i < PETALS; i++)
@@ -95,6 +96,26 @@ namespace VoidStunts
                 }
                 Graphics.RenderMeshInstanced(new RenderParams(Lib.Petal) { worldBounds = big, shadowCastingMode = ShadowCastingMode.Off }, petal, 0, bufT, PETALS);
             }
+            // rain: streaks falling past the camera with a slant of wind; now and then a distant double flash of lightning
+            if (Atmos.Rain > 0)
+            {
+                var wind = new Vector3(3.5f, -30, 1.5f); var fl = cam.transform.forward; fl.y = 0; var face = fl.sqrMagnitude > .01f ? Quaternion.LookRotation(fl.normalized) : Quaternion.identity;
+                var tilt = Quaternion.FromToRotation(Vector3.down, wind.normalized);
+                int nr = Mathf.RoundToInt(RAIN * Atmos.Rain);
+                for (int i = 0; i < nr; i++)
+                {
+                    var rel = rp[i] - cp;
+                    if (rp[i] == Vector3.zero || rel.y < -14 || Mathf.Abs(rel.x) > 26 || Mathf.Abs(rel.z) > 26) rp[i] = cp + new Vector3(R() * 52 - 26, R() * 32 - 6, R() * 52 - 26);
+                    rp[i] += wind * dt;
+                    bufT[i % 1023] = Matrix4x4.TRS(rp[i], tilt * face, Vector3.one);
+                    if (i % 1023 == 1022 || i == nr - 1) Graphics.RenderMeshInstanced(new RenderParams(rainMat) { worldBounds = big, shadowCastingMode = ShadowCastingMode.Off }, streak, 0, bufT, i % 1023 + 1);
+                }
+                boltT -= dt; if (boltT <= 0) { boltT = 7 + R() * 14; bolt = 1; }
+                bolt = Mathf.Max(0, bolt - dt * 3.2f);
+                float env = bolt > .7f ? 1 : bolt > .55f ? .15f : bolt > .3f ? .8f : bolt * 2;
+                Shader.SetGlobalFloat("_VS_Lightning", env * Atmos.Rain);
+            }
+            else Shader.SetGlobalFloat("_VS_Lightning", 0);
             // aircraft beacons on the antennas: a slow shared blink in two phases
             float b1 = Mathf.SmoothStep(0, 1, Mathf.Clamp01(Mathf.Sin(t * 2.2f) * 3)), b2 = Mathf.SmoothStep(0, 1, Mathf.Clamp01(Mathf.Sin(t * 2.2f + 2.4f) * 3));
             Lib.Beacon.SetFloat("_Intensity", .2f + 3.6f * b1); Lib.Beacon2.SetFloat("_Intensity", .2f + 3.6f * b2);

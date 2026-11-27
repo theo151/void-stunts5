@@ -181,11 +181,12 @@ namespace VoidStunts
         /// hatched gore surface fills the V until a barrier nose, so there is never a hole between the two roads.
         /// </summary>
         const float FZ0 = -84, FZ1 = -50, CZ0 = 140, CZ1 = 158, GORE = 7.5f; const int TAPER = 16;
-        static float SS(float a, float b, float x) { float t = Mathf.Clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); }
+        // smootherstep: zero slope AND zero curvature at both ends, so the split eases in and out with no sudden steering change
+        static float SS(float a, float b, float x) { float t = Mathf.Clamp01((x - a) / (b - a)); return t * t * t * (t * (t * 6 - 15) + 10); }
         /// <summary>Lateral offset of the underpass centreline from the main centreline (− = left).</summary>
-        static float OffX(float z) => z < FZ1 ? -W : z < -20 ? -W - 10 * SS(FZ1, -20, z) : z < 105 ? -W - 10 + 52 * SS(-20, 105, z) : z < CZ0 ? W + 10 - 10 * SS(105, CZ0, z) : W;
+        static float OffX(float z) => z < FZ1 ? -W : z < -10 ? -W - 10 * SS(FZ1, -10, z) : z < 100 ? -W - 10 + 52 * SS(-10, 100, z) : z < CZ0 ? W + 10 - 10 * SS(100, CZ0, z) : W;
         /// <summary>How far the underpass sits below the main deck.</summary>
-        static float Dip(float z) => 11 * (SS(-30, 48, z) - SS(55, 125, z));
+        static float Dip(float z) => 11 * (SS(-45, 48, z) - SS(52, 138, z));
         (Vector3 p, Vector3 r, Vector3 u) MainAtZ(float z)
         {
             // the main line runs straight up +z here: interpolate between the two samples that bracket z
@@ -363,6 +364,13 @@ namespace VoidStunts
                     }
                     else if ((fl & WALLR) == 0 || sd < 0) K.RawQuad(Lib.ConcreteWarm, e0, e1, e1 - u1 * 1.6f, e0 - u0 * 1.6f, r0 * sd, r1 * sd, r1 * sd, r0 * sd, new Vector2(s0, 0), new Vector2(s1, 0), new Vector2(s1, -1.6f), new Vector2(s0, -1.6f));
                 }
+                // parapet end caps where a parapet starts or stops (no hollow ends)
+                foreach (var sd in new[] { -1f, 1f })
+                {
+                    if (!Built(tr, i, sd)) continue;
+                    if (!Built(tr, tr.Wrap(i - 1), sd) && (tr.closed || i > 0)) Cap(p0, r0 * sd, u0, -tr.t[i]);
+                    if (!Built(tr, j, sd) && (tr.closed || j < segs)) Cap(p1, r1 * sd, u1, tr.t[i]);
+                }
                 // underside soffit (narrower: the deck reads chamfered from below)
                 bool nbL = (fl & OPENL) != 0 && (fl & WALLR) == 0, nbR = (fl & OPENR) != 0 && (fl & WALLR) == 0;
                 float wl = nbL ? HW : HW - 1, wr = nbR ? HW : HW - 1;
@@ -388,6 +396,18 @@ namespace VoidStunts
                 foreach (var i in padAt) C.AddPad(track.p[i] + track.u[i] * .02f, track.t[i], 40);
             }
             else C.AddRing(tr.p[tr.Count / 2] + tr.u[tr.Count / 2] * 4.5f, tr.t[tr.Count / 2], 5.5f);   // a ring under the overpass
+        }
+        bool Built(Track tr, int i, float sd)
+        {
+            int fl = tr.flag[i]; if ((fl & (GAP | PIPE)) != 0) return false;
+            bool open = sd < 0 ? (fl & OPENL) != 0 : (fl & OPENR) != 0;
+            if (sd < 0 && tr == track && shortcutI >= 0 && i > shortcutI - 2 && i < shortcutI + 24) open = true;
+            return !open;
+        }
+        void Cap(Vector3 p, Vector3 r, Vector3 u, Vector3 n)
+        {
+            Vector3 e = p + r * HW, top = e + u * 1.05f, cap = e + r * .7f + u * .9f, ob = e + r * .7f - u * 1.6f, ib = p + r * (HW - 1) - u * 1.6f;
+            K.Tri(Lib.ConcreteWarm, e, top, cap, n, 1); K.Tri(Lib.ConcreteWarm, e, cap, ob, n, 1); K.Tri(Lib.ConcreteWarm, e, ob, ib, n, 1);
         }
         void Line(Vector3 p0, Vector3 p1, Vector3 r0, Vector3 r1, Vector3 u0, Vector3 u1, float off, float hw, Material m, float lift = .02f)
         {

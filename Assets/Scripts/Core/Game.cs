@@ -12,9 +12,10 @@ namespace VoidStunts
     {
         public enum State { Menu, Loading, Count, Play, Free, End }
         public State state = State.Menu; bool paused;
-        public Level[] Levels = { new TrackLevel(), new ParkLevel(), new CityLevel(), new CanyonLevel(), new ProvingLevel() };
+        public Level[] Levels = { new TrackLevel(), new DistrictLevel(), new SkyLevel(), new ParkLevel(), new CityLevel(), new CanyonLevel(), new ProvingLevel() };
         public Camera camera3d; public ChaseCamera cam; public Atmos atmos; public Looks looks; public CarController car; public CarVisual visual; public TyreTracks tracks;
-        public TouchInput input; public SynthAudio sound; public GameUI ui; public Fx fx; public Vegetation veg; public Scoring score; public TimeTrial race;
+        public TouchInput input; public SynthAudio sound; public GameUI ui; public Fx fx; public Vegetation veg; public Scoring score; public TimeTrial race; public CourierMode courier;
+        public System.Collections.Generic.List<CourierSpot> ctxSpots => Levels[builtLevel].Spots;
         LevelContext ctx; Transform levelRoot; int builtLevel = -1; float countT, previewBoost; readonly float[] hubY = new float[4], spin = new float[4];
         float coachT; int coachStep;
 
@@ -48,7 +49,7 @@ namespace VoidStunts
 
             cam = cg.AddComponent<ChaseCamera>(); cam.cam = camera3d; cam.car = car;
             input = gameObject.AddComponent<TouchInput>(); input.car = car; input.onVerb = v => { sound.Sfx("trick"); Haptics.Play(Haptics.Kind.Selection); CoachDone(v); };
-            input.onDoubleTap = () => { if (state != State.Play && state != State.Free) return; if (car.ToggleFlight()) { sound.Sfx("mode"); Haptics.Play(Haptics.Kind.Light); if (car.flying) { ui.Toast("FLIGHT · LEFT THUMB STEERS · DOUBLE-TAP TO DROP"); CoachDone("flight"); } } };
+            input.onDoubleTap = () => { if (state != State.Play && state != State.Free) return; if (!car.flightEnabled && car.grounded == 0) { ui.Toast("FLIGHT FINS NEEDED · BUY THEM AT THE VINE YARD"); return; } if (car.ToggleFlight()) { sound.Sfx("mode"); Haptics.Play(Haptics.Kind.Light); if (car.flying) { ui.Toast("FLIGHT · LEFT THUMB STEERS · DOUBLE-TAP TO DROP"); CoachDone("flight"); } } };
             sound = new GameObject("Audio").AddComponent<SynthAudio>(); sound.transform.SetParent(transform, false); sound.muted = !Settings.sound;
             fx = new GameObject("Fx").AddComponent<Fx>(); fx.transform.SetParent(transform, false); fx.Init();
             ui = new GameObject("UI").AddComponent<GameUI>(); ui.transform.SetParent(transform, false); ui.game = this; ui.Build();
@@ -75,7 +76,7 @@ namespace VoidStunts
             veg = levelRoot.gameObject.AddComponent<Vegetation>(); veg.Init(camera3d, 7 + i);
             var amb = levelRoot.gameObject.AddComponent<Ambience>(); amb.Init(camera3d);
             ctx = new LevelContext { kit = new MeshKit(levelRoot), veg = veg, root = levelRoot, amb = amb, rng = new System.Random(1337 + i * 101) };
-            L.Build(ctx); ctx.kit.Build(true);
+            L.Build(ctx); ctx.kit.Build(true); Atmos.MistHOverride = L.MistHeight;
             atmos.Apply(L.Atmosphere >= 0 && !Settings.atmosPinned ? L.Atmosphere : Settings.atmos);
             Settings.ApplyQuality(veg);
             builtLevel = i; Physics.SyncTransforms();
@@ -100,7 +101,7 @@ namespace VoidStunts
         public void ToMenu()
         {
             state = State.Menu; paused = false; Time.timeScale = 1; input.active = false; cam.menu = true; car.frozen = true;
-            score = null; race = null; looks.ResetLadder(); ui.ShowMenu();
+            score = null; race = null; courier?.Dispose(); courier = null; looks.ResetLadder(); ui.ShowMenu();
             if (ctx != null) { car.Place(ctx.spawn, ctx.spawnYaw, .9f); }
         }
         public void StartRun(bool free)
@@ -117,6 +118,8 @@ namespace VoidStunts
             score.onPad = p => { cam.Kick(); Haptics.Play(Haptics.Kind.Heavy); };
             score.onRespawn = () => { cam.Snap(score.safeYaw); tracks.ResetAll(); };
             race = null; var lvl = Levels[Settings.level];
+            courier?.Dispose(); courier = null;
+            if (lvl.IsCourier && !free) courier = new CourierMode(this, car, score, lvl, ctx);
             if (lvl.IsRace && lvl is TrackLevel tl)
             {
                 if (!free)
@@ -129,7 +132,7 @@ namespace VoidStunts
                 }
                 else score.autoSafe = true;
             }
-            looks.ResetLadder(); ui.ShowHud(!free, race != null);
+            looks.ResetLadder(); ui.ShowHud(!free && courier == null, race != null, courier != null);
             state = State.Count; countT = 3.2f; car.frozen = true; input.active = true; coachStep = 0; coachT = 0;
             if (free) { state = State.Free; car.frozen = false; score.scoringOn = true; score.time = 0; ui.Count("GO"); sound.Sfx("go"); }
         }
@@ -146,6 +149,12 @@ namespace VoidStunts
             var id = Levels[Settings.level].Id; int best = Settings.Best(id); bool rec = score.score > best; if (rec) Settings.SetBest(id, score.score);
             ui.ShowEnd(score, Mathf.Max(best, score.score), rec);
         }
+        /// <summary>Opens the courier job board (0) or the VINE YARD shop (1); the world pauses while it's open.</summary>
+        public void OpenCourier(int kind)
+        {
+            if (courier == null) return; paused = true; Time.timeScale = 0; input.active = false; input.Clear(); ui.ShowCourier(kind);
+        }
+        public void CloseCourier() { paused = false; Time.timeScale = 1; input.active = true; ui.ShowCourier(-1); }
         void EndRace()
         {
             state = State.End; input.active = false; car.frozen = true; sound.Sfx("end"); Haptics.Play(Haptics.Kind.Success);
@@ -186,8 +195,10 @@ namespace VoidStunts
             {
                 score.Tick(dt);
                 if (race != null) { if (state == State.Play) race.Tick(dt); }
+                else if (courier != null) { if (state == State.Play) courier.Tick(dt); }
                 else if (state == State.Play) { score.time -= dt; if (score.time <= 0) { score.time = 0; End(); } } else score.time += dt;
                 if (race == null && Levels[builtLevel].IsRace && car.rb.position.y < 6) { score.Respawn(); }
+                if (car.rb.position.y < Levels[builtLevel].FallY) { score.Respawn(); ui.Toast("INTO THE CLOUDS · BACK YOU GO"); }
                 looks.Tick(dt, true, car.grounded == 0, car.drifting, car.rb.position, m => { ui.Toast("LOOK · " + Looks.NAMES[m] + " · " + Looks.SUBS[m]); sound.Sfx("mode"); });
                 CoachTick(dt);
                 if (Input.GetKeyDown(KeyCode.R)) ResetCar();

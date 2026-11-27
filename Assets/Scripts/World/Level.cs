@@ -5,6 +5,8 @@ namespace VoidStunts
 {
     public class Ring { public Vector3 c, n; public float r; public bool active = true; public float cool, flash, side = float.NaN; public Transform t; public Material led; }
     public class Pad { public Vector3 c, d; public float w = 6, l = 11, v = 30, cool; public MeshRenderer mr; public float ok = 1; public Vector3? target; public float apex = 8; }
+    /// <summary>A courier stop: where a client lives or a parcel waits. 'how' tells the player how to get there.</summary>
+    public class CourierSpot { public string name, how; public Vector3 pos; public float radius = 9; public bool garage; }
     public class AirInfo { public float t, pitch, yaw, roll, maxY; public Vector3 start; public bool crashed; public int rings; }
 
     /// <summary>Everything a level hands to the game: geometry kit, vegetation, rings, pads, spawn, goals.</summary>
@@ -157,6 +159,13 @@ namespace VoidStunts
         public virtual bool IsRace => false;
         /// <summary>Default atmosphere preset for this level (-1 = keep the player's choice).</summary>
         public virtual int Atmosphere => -1;
+        /// <summary>Below this height the car is put back on its last safe spot (sky levels).</summary>
+        public virtual float FallY => -1e9f;
+        /// <summary>Overrides the atmosphere's low-mist height (a cloud sea), 0 = keep.</summary>
+        public virtual float MistHeight => 0;
+        /// <summary>Courier career levels list their stops (spot 0 is the garage).</summary>
+        public virtual List<CourierSpot> Spots => null;
+        public bool IsCourier => Spots != null;
         public abstract (string id, string text)[] Goals { get; }
         public virtual bool Gap(AirInfo a, Vector3 landPos) => false;
         /// <summary>A named landing (e.g. a race shortcut): returns a goal id or null.</summary>

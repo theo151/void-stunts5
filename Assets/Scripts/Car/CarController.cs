@@ -30,6 +30,8 @@ namespace VoidStunts
         public Rigidbody rb;
         public float steerAngle, fuel = 1;
         public int grounded, gripping; public bool boosting, drifting, frozen = true, airBraking, flying;
+        // courier hooks: cargo weight and handling, and the upgrades that gate flight and mag-grip (all neutral by default)
+        public float gravityScale = 1, driveScale = 1, fuelDrainScale = 1; public bool flightEnabled = true, gripEnabled = true;
         // events read by scoring
         public float impact; public bool roofHit, bodyHit;
 
@@ -112,7 +114,7 @@ namespace VoidStunts
                 float vl = Vector3.Dot(pv, wf), vs = Vector3.Dot(pv, side); w.vlat = vs; w.vlong = vl;
                 float maxF = MU * w.load * (!w.front && drift ? .52f : 1);
                 float Fy = Mathf.Clamp(-vs * (M / 4) / dt * .5f, -maxF, maxF), Fx;
-                float drive = 13 * Mathf.Pow(Mathf.Max(0, 1 - Mathf.Max(0, vFwd) / 34), .62f);
+                float drive = driveScale * 13 * Mathf.Pow(Mathf.Max(0, 1 - Mathf.Max(0, vFwd) / 34), .62f);
                 if (drift) Fx = (w.front ? 0 : 1) * Mathf.Max(throttle, .85f) * drive * M / 2;
                 else if (inp.brake > 0 && !frozen && vFwd > 1.2f) Fx = -Mathf.Sign(vl) * Mathf.Min(18 * M / 4, Mathf.Abs(vl) * (M / 4) / dt * .5f);
                 else if (inp.brake > 0 && !frozen && vFwd > -8) Fx = -7 * M / 4;
@@ -132,14 +134,15 @@ namespace VoidStunts
             // mag-grip: on grip surfaces (wall rides, pipes, loops) the car is pressed onto the surface once it's moving, enough to
             // hold a vertical wall or a ceiling at speed; below ~12 m/s it fades out and gravity wins, so you slide off if you stall
             gripping = gw;
-            if (gw >= 2 && !frozen)
+            if (gravityScale != 1 && !frozen) rb.AddForce(Vector3.down * (M * G * (gravityScale - 1)));
+            if (gw >= 2 && !frozen && gripEnabled)
             {
                 float hold = Mathf.Clamp01((speed - 11) / 9);
                 rb.AddForce(-up * (M * G * Mathf.Clamp(1.15f - up.y, 0, 2.15f) * hold));
             }
             // rocket
             boosting = boostOn;
-            if (boostOn && !flying) { rb.AddForce(fwd * (22 * M)); fuel = Mathf.Max(0, fuel - dt * .3f); }
+            if (boostOn && !flying) { rb.AddForce(fwd * (22 * M)); fuel = Mathf.Max(0, fuel - dt * .3f * fuelDrainScale); }
             else if (g >= 2) fuel = Mathf.Min(1, fuel + dt * .2f);
             // hop, flicks
             if (inp.hop > 0 && g >= 2 && !frozen) { rb.AddForce(up * inp.hop, ForceMode.VelocityChange); inp.hop = 0; } else if (g < 2) inp.hop = 0;
@@ -184,6 +187,7 @@ namespace VoidStunts
         {
             if (frozen) return false;
             if (flying) { flying = false; return true; }
+            if (!flightEnabled) return false;
             if (grounded > 0 || fuel < .05f) return false;
             var v = rb.linearVelocity; var h = new Vector3(v.x, 0, v.z);
             flying = true; fSpeed = Mathf.Clamp(v.magnitude, 20, 48);
@@ -202,7 +206,7 @@ namespace VoidStunts
             float target = airBraking ? 8 : boostOn ? 46 : inp.gas > 0 ? 34 : 26; target -= Mathf.Max(0, fPitch) * .45f;
             fSpeed = Mathf.MoveTowards(fSpeed, target, (airBraking ? 20 : 8) * dt);
             fSpeed -= G * Mathf.Sin(fPitch * Mathf.Deg2Rad) * .35f * dt;
-            fuel = Mathf.Max(0, fuel - dt * (boostOn ? .3f : .06f));
+            fuel = Mathf.Max(0, fuel - dt * (boostOn ? .3f : .06f) * fuelDrainScale);
             var q = Quaternion.Euler(-fPitch, fYaw, fRoll);
             // steer the body toward the target attitude with angular velocity (no torque fights)
             var d = q * Quaternion.Inverse(rb.rotation); d.ToAngleAxis(out float ang, out var axis); if (ang > 180) ang -= 360;

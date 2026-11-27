@@ -24,7 +24,7 @@ namespace VoidStunts
         int sheetKind = -1; bool portrait, built;
 
         // hud parts
-        Text score, mult, speed, timer, toast, bankPts, bankWhat, countT, coachT, deltaT; bool raceHud;
+        Text score, mult, speed, timer, toast, bankPts, bankWhat, countT, coachT, deltaT, jobT; bool raceHud, courierHud; Button jobBtn, shopBtn; RectTransform courierPanel; string courierMsg = "";
         RectTransform bank, toastBox, coachBox, countBox, fuelFill; CanvasGroup bankG, toastG, countG, coachG; Image bankBg;
         float bankT, toastT, countT0 = -1; string countS = "";
         readonly List<Image> thumbDots = new();
@@ -106,7 +106,7 @@ namespace VoidStunts
 
             // mode: a segmented control
             var seg = R("Mode", card); Fill(seg, Field, UIKit.CardSprite); TopStrip(seg, y, 36, 16, 16);
-            string[] modes = L[Settings.level].IsRace ? new[] { "TIME TRIAL · 3 LAPS", "FREE ROAM" } : new[] { "RUN · 3:00", "FREE ROAM" };
+            string[] modes = L[Settings.level].IsRace ? new[] { "TIME TRIAL · 3 LAPS", "FREE ROAM" } : L[Settings.level].IsCourier ? new[] { "COURIER · CAREER", "FREE ROAM" } : new[] { "RUN · 3:00", "FREE ROAM" };
             for (int i = 0; i < 2; i++)
             {
                 bool on = (i == 1) == free; int k = i;
@@ -173,8 +173,6 @@ namespace VoidStunts
                 head = "SETTINGS";
                 string[] qd = { "SMOOTHEST", "DEFAULT", "SHARPEST" };
                 for (int i = 0; i < 3; i++) { int k = i; items.Add((Settings.QUALITY[i], qd[i], Settings.quality == i, () => { Settings.quality = k; Settings.ApplyQuality(game.veg); })); }
-                items.Add(("RENDER · SMOOTH", "FULL RESOLUTION", !Settings.pixel, () => { Settings.pixel = false; Settings.ApplyQuality(game.veg); }));
-                items.Add(("RENDER · PIXEL", "CHUNKY, OUTLINED", Settings.pixel, () => { Settings.pixel = true; Settings.ApplyQuality(game.veg); }));
                 items.Add(("120 HZ", Settings.hz120 ? "ON" : "OFF", Settings.hz120, () => { Settings.hz120 = !Settings.hz120; Settings.ApplyQuality(game.veg); }));
                 items.Add(("SOUND", Settings.sound ? "ON" : "OFF", Settings.sound, () => { Settings.sound = !Settings.sound; game.sound.muted = !Settings.sound; }));
                 items.Add(("HAPTICS", Settings.haptics ? "ON" : "OFF", Settings.haptics, () => { Settings.haptics = !Settings.haptics; Haptics.enabled = Settings.haptics; }));
@@ -225,6 +223,11 @@ namespace VoidStunts
             timer = T(tb, "3:00", 12, White, TextAnchor.MiddleCenter, UIKit.MonoBold); Stretch(timer.rectTransform, 0, 0, 0, 0);
             var fb = At("Fuel", hud, new Vector2(.5f, 1), new Vector2(.5f, 1), new Vector2(0, -46), new Vector2(96, 3)); var fbi = fb.gameObject.AddComponent<Image>(); fbi.color = new Color(1, 1, 1, .22f); fbi.raycastTarget = false;
             deltaT = T(hud, "", 11, White, TextAnchor.UpperCenter, UIKit.MonoBold); Corner(deltaT.rectTransform, new Vector2(.5f, 1), new Vector2(0, -54), new Vector2(160, 16)); deltaT.rectTransform.pivot = new Vector2(.5f, 1); Shade(deltaT);
+            // courier: JOBS / SHOP buttons beside pause, and a two-line job status under the capsule
+            jobBtn = Btn(hud, "JOBS", Ink, White, 9, () => game.OpenCourier(0), UIKit.MonoBold); Corner((RectTransform)jobBtn.transform, new Vector2(1, 1), new Vector2(-58, -10), new Vector2(62, 38));
+            shopBtn = Btn(hud, "SHOP", Volt, Ink, 9, () => game.OpenCourier(1), UIKit.MonoBold); Corner((RectTransform)shopBtn.transform, new Vector2(1, 1), new Vector2(-126, -10), new Vector2(62, 38));
+            jobT = T(hud, "", 9, White, TextAnchor.UpperCenter, UIKit.MonoBold); jobT.horizontalOverflow = HorizontalWrapMode.Wrap; jobT.lineSpacing = 1.2f;
+            Corner(jobT.rectTransform, new Vector2(.5f, 1), new Vector2(0, -76), new Vector2(330, 34)); jobT.rectTransform.pivot = new Vector2(.5f, 1); Shade(jobT);
             fuelFill = R("Fill", fb); var ffi = fuelFill.gameObject.AddComponent<Image>(); ffi.color = Volt; ffi.raycastTarget = false;
 
             // right: pause
@@ -342,14 +345,68 @@ namespace VoidStunts
             sb.Append("BEST LAP EVER   ").Append(TimeTrial.Fmt(r.bestLap));
             endStats.text = sb.ToString(); endGoals.text = GoalList(s);
         }
+        // ================================================================ courier panels
+        public void ShowCourier(int kind)
+        {
+            if (courierPanel) Destroy(courierPanel.gameObject); courierPanel = null; if (kind < 0) { courierMsg = ""; return; }
+            var cr = game.courier; if (cr == null) return;
+            float w = portrait ? 340 : 440, h = kind == 0 ? 400 : 420;
+            courierPanel = Modal("Courier", w, h, out var c);
+            var head = T(c, kind == 0 ? "JOBS" : "THE VINE YARD", 16, Ink, TextAnchor.UpperLeft, UIKit.Wide); TopStrip(head.rectTransform, 18, 22, 20, 90);
+            var sub = T(c, "TIER " + cr.Tier + " · REP " + cr.rep + (cr.Tier < 5 ? "/" + cr.NextTierAt : "") + " · ₵ " + cr.credits.ToString("N0") + " · " + cr.delivered + " DELIVERED", 8, Ink60, TextAnchor.UpperLeft, UIKit.MonoBold); TopStrip(sub.rectTransform, 46, 12, 20, 20);
+            var close = Btn(c, "CLOSE", Ink, White, 10, game.CloseCourier); Corner((RectTransform)close.transform, new Vector2(1, 1), new Vector2(-14, -14), new Vector2(76, 32));
+            float y = 70;
+            void Block(string a, string b, string d, string btn, bool primary, System.Action act, float bh = 70)
+            {
+                var r = R("Row", c); TopStrip(r, y, bh - 6, 14, 14); Fill(r, Field);
+                var t1 = T(r, a, 11, Ink, TextAnchor.UpperLeft, UIKit.Wide); TopStrip(t1.rectTransform, 8, 14, 12, 92);
+                var t2 = T(r, b, 8, Ink, TextAnchor.UpperLeft, UIKit.MonoBold); t2.horizontalOverflow = HorizontalWrapMode.Wrap; TopStrip(t2.rectTransform, 26, 12, 12, 92);
+                var t3 = T(r, d, 8, Ink60, TextAnchor.UpperLeft); t3.horizontalOverflow = HorizontalWrapMode.Wrap; TopStrip(t3.rectTransform, 40, 24, 12, 92);
+                if (btn != null) { var bb = Btn(r, btn, primary ? Ink : PaperC, primary ? White : Ink, 9, act, UIKit.MonoBold); Corner((RectTransform)bb.transform, new Vector2(1, .5f), new Vector2(-10, 0), new Vector2(76, 34)); }
+                y += bh;
+            }
+            if (kind == 0)
+            {
+                if (cr.job != null)
+                {
+                    var j = cr.job;
+                    Block(j.client.name, j.cargo.name + " · " + j.cargo.quirk, (cr.carrying ? "DELIVER TO " : "PICK UP AT ") + cr.Target.name + (j.needs.Length > 0 ? " · " + j.needs : ""), "DROP JOB", false, () => { cr.Abandon(); ShowCourier(0); });
+                    var note = T(c, "ONE JOB AT A TIME. DROPPING IT COSTS 1 REP.", 8, Ink60, TextAnchor.UpperLeft); TopStrip(note.rectTransform, y + 4, 12, 20, 20);
+                }
+                else
+                {
+                    foreach (var j in cr.board)
+                    {
+                        var jj = j; string from = game.ctxSpots[j.from].name, to = game.ctxSpots[j.to].name;
+                        Block(j.client.name + "  ₵ " + j.pay.ToString("N0"), j.cargo.name + " · " + j.cargo.quirk,
+                            from + " → " + to + " · " + (j.dist / 1000f).ToString("0.0") + " KM · " + Mathf.RoundToInt(j.limit) + " S" + (j.needs.Length > 0 ? " · " + j.needs : ""), "TAKE", true, () => { cr.Accept(jj); game.CloseCourier(); }, 78);
+                    }
+                    Row(c, cr.credits >= 20 ? "NEW JOBS · ₵ 20" : "NEW JOBS · NOT ENOUGH ₵", false, 14, 38, () => { if (cr.credits >= 20) { cr.credits -= 20; cr.Refresh(); ShowCourier(0); } });
+                }
+            }
+            else
+            {
+                foreach (var u in CourierMode.UPGRADES)
+                {
+                    var uu = u; int lv = cr.Level(u.id); bool max = lv >= u.cost.Length;
+                    Block(u.name + (u.cost.Length > 1 ? "  " + lv + "/" + u.cost.Length : lv > 0 ? "  OWNED" : ""), u.what, max ? "FULLY UPGRADED" : "NEXT · ₵ " + u.cost[lv].ToString("N0"),
+                        max ? null : "BUY", cr.credits >= (max ? 0 : u.cost[lv]), () => { courierMsg = cr.Buy(uu.id) ?? "INSTALLED · " + uu.name; ShowCourier(1); }, 54);
+                }
+                if (courierMsg.Length > 0) { var m = T(c, courierMsg, 9, Ink, TextAnchor.UpperLeft, UIKit.MonoBold); TopStrip(m.rectTransform, y + 2, 14, 20, 20); }
+            }
+            courierPanel.SetAsLastSibling();
+        }
+
         public void ShowMenu()
         {
             hud.gameObject.SetActive(false); end.gameObject.SetActive(false); pause.gameObject.SetActive(false);
             if (sheet) { Destroy(sheet.gameObject); sheet = null; sheetKind = -1; }
             BuildMenu(); menu.gameObject.SetActive(true);
         }
-        public void ShowHud(bool timed, bool race = false)
+        public void ShowHud(bool timed, bool race = false, bool courier = false)
         {
+            courierHud = courier; jobBtn.gameObject.SetActive(courier); shopBtn.gameObject.SetActive(false); jobT.text = ""; jobT.gameObject.SetActive(courier);
+            if (courier) timed = true;
             raceHud = race; deltaT.text = ""; var tb = (RectTransform)timer.transform.parent; tb.sizeDelta = new Vector2(race ? 92 : 72, 26);
             menu.gameObject.SetActive(false); if (sheet) { Destroy(sheet.gameObject); sheet = null; sheetKind = -1; } game.cam.sheetOpen = false;
             end.gameObject.SetActive(false); hud.gameObject.SetActive(true); timer.transform.parent.gameObject.SetActive(timed);
@@ -375,7 +432,17 @@ namespace VoidStunts
             }
             if (!hud.gameObject.activeSelf || game.score == null) { foreach (var d in thumbDots) d.enabled = false; return; }
             var sc = game.score; var rc = game.race;
-            if (raceHud && rc != null)
+            var cr = game.courier;
+            if (courierHud && cr != null)
+            {
+                score.text = "₵ " + cr.credits.ToString("N0"); mult.transform.parent.gameObject.SetActive(false);
+                if (cr.job != null) { float left = cr.job.limit - cr.timer; int tt = Mathf.CeilToInt(Mathf.Abs(left)); timer.text = (left < 0 ? "−" : "") + (tt / 60) + ":" + (tt % 60).ToString("00"); timer.color = left < 0 ? Red : left < 10 ? Volt : White; }
+                else { timer.text = "TIER " + cr.Tier; timer.color = White; }
+                jobT.text = cr.job == null ? "TAP JOBS FOR WORK" : cr.status + "\n" + (cr.carrying ? cr.job.cargo.name + " · " + Mathf.RoundToInt(cr.condition * 100) + "%" + (cr.tips > 1 ? " · TIPS ₵" + Mathf.RoundToInt(cr.tips) : "") : cr.job.client.name + " · " + cr.job.cargo.name);
+                shopBtn.gameObject.SetActive(cr.InGarage && courierPanel == null);
+                jobBtn.GetComponentInChildren<Text>().text = cr.job == null ? "JOBS" : "JOB";
+            }
+            else if (raceHud && rc != null)
             {
                 // race: the clock is the score; the capsule counts laps; the last split's delta hangs under it
                 score.text = TimeTrial.Fmt(rc.total); mult.transform.parent.gameObject.SetActive(false);

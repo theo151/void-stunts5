@@ -8,13 +8,13 @@ namespace VoidStunts
     /// </summary>
     public class Looks : MonoBehaviour
     {
-        public static readonly string[] NAMES = { "STUDIO", "DRAFT", "RISO", "GRAPHITE", "MATRIX", "OIL", "GHOST", "VINYL", "GLYPH", "PIXEL" };
-        public static readonly string[] SUBS = { "CLEAN RENDER", "INK ON GRID", "TWO-INK PRINT", "NIGHT LINE", "LED DISPLAY", "PAINTED", "OPTICAL HUD", "DESIGNER TOY", "DOT + RED", "16-BIT DUSK" };
-        static readonly int[] LADDER_ORDER = { 2, 1, 9, 5, 4, 7, 0, 8, 6, 3 };
-        public static readonly bool[] DARK = { false, false, false, true, true, false, true, false, false, true };
+        public static readonly string[] NAMES = { "STUDIO", "OIL · DUSK", "OIL · ROSE", "GOUACHE", "IMPASTO", "GRAPHITE", "PIXEL · DUSK", "PIXEL · SOFT", "PIXEL · NEON", "PIXEL · CHUNKY" };
+        public static readonly string[] SUBS = { "CLEAN RENDER", "WARM OILS", "ROSE OILS", "FLAT OPAQUE PAINT", "THICK STROKES", "NIGHT LINE", "16 COLOURS", "TRUE COLOURS, FLAT", "NIGHT PALETTE", "BIG PIXELS" };
+        static readonly int[] LADDER_ORDER = { 2, 1, 3, 4, 6, 7, 9, 5, 8, 0 };
+        public static readonly bool[] DARK = { false, false, false, false, false, true, true, false, true, true };
 
         public int baseLook, cur, to; public bool auto = true; public float M, flash;
-        public System.Collections.Generic.List<int> favs = new() { 0, 2 };
+        public System.Collections.Generic.List<int> favs = new() { 0, 2, 1 };
         float wipe, dwell, below; int lvl; Camera cam;
         public System.Action<int> onLook;
 

@@ -35,7 +35,7 @@ Shader "VoidStunts/Surface"
             float4 _BaseMap_ST; float4 _BaseColor; float4 _EmissionColor;
             float _Tiling, _UVMode, _Hex, _HexContrast, _Macro, _NormalStrength, _Rough, _Metal, _Grime, _Facade, _Strata, _SlopeBlend, _Cull, _Toon, _MacroBig;
         CBUFFER_END
-        float _VS_Pixel;
+        float _VS_Pixel; float _VS_Wet;
         ENDHLSL
 
         Pass
@@ -187,6 +187,15 @@ Shader "VoidStunts/Surface"
                     float base = 1 - smoothstep(0.0, 2.2, wp.y - (n1.r * 0.6));
                     float g = saturate((smoothstep(0.55, 0.85, streak) * 0.5 + base * 0.45) * wall * _Grime);
                     albedo *= 1 - g * 0.45; rough = lerp(rough, 0.95, g * 0.5); ao *= 1 - base * wall * 0.25;
+                }
+                // rain: everything darkens and turns glossy; flat ground collects puddles that lie mirror-smooth
+                if (_VS_Wet > 0)
+                {
+                    float up = saturate(nWS.y), pud = smoothstep(.52, .66, SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, wp.xz * (1.0 / 13.0)).r) * smoothstep(.6, .9, up);
+                    float wet = _VS_Wet * lerp(.55, 1., up);
+                    albedo *= lerp(1., lerp(.62, .45, pud), wet);
+                    rough = lerp(rough, lerp(.26, .03, pud), wet);
+                    nTS.xy *= 1. - pud * wet * .9;
                 }
                 float3 emission = _EmissionColor.rgb;
                 float2 facW = fwidth(i.uv1 / max(i.params.xy, 0.01)) * 1.2; // taken before any per-pixel branch
