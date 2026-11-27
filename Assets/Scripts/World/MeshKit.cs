@@ -404,6 +404,7 @@ namespace VoidStunts
                 var mesh = new Mesh { indexFormat = IndexFormat.UInt32 };
                 mesh.SetVertices(b.v); mesh.SetNormals(b.n); mesh.SetUVs(0, b.uv0); mesh.SetUVs(1, b.uv1); mesh.SetUVs(2, b.uv2); mesh.SetColors(b.c);
                 mesh.SetTriangles(b.t, 0); mesh.RecalculateTangents(); mesh.RecalculateBounds();
+                mesh.UploadMeshData(true);   // free the CPU copy: the GPU has it (halves level memory — Safari's tab limit)
                 go.AddComponent<MeshFilter>().sharedMesh = mesh;
                 var mr = go.AddComponent<MeshRenderer>(); mr.sharedMaterial = kv.Key.Item1;
                 bool emissive = kv.Key.Item1.shader == Lib.Emissive, glass = kv.Key.Item1.shader == Lib.Glass;

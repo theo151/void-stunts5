@@ -42,7 +42,7 @@ namespace VoidStunts
 
             Concrete = Surf("concrete", 3.2f, new Color(1, 1, 1), grime: .9f);
             ConcreteWarm = Surf("concrete", 3.2f, new Color(1.03f, .98f, .9f), grime: .7f);
-            Asphalt = Surf("asphalt", 2.6f, Color.white, macro: 1.2f);
+            Asphalt = Surf("asphalt", 3.8f, new Color(1.06f, 1.05f, 1.05f), macro: .45f); Asphalt.SetFloat("_HexContrast", .18f); Asphalt.SetFloat("_NormalStrength", .7f); Asphalt.SetFloat("_MacroBig", 1);   // calmer up close, broad variation far out
             Facade = Surf("concrete", 3.2f, new Color(.96f, .95f, .92f), grime: 1f); Facade.SetFloat("_Facade", 1);
             FacadeDark = Surf("concrete", 3.2f, new Color(.55f, .56f, .58f), grime: .8f); FacadeDark.SetFloat("_Facade", 1);
             Moss = Surf("moss", 2.2f, Color.white, macro: 1.3f);
@@ -57,7 +57,7 @@ namespace VoidStunts
             Leaves = new Material(Foliage) { name = "Leaves", enableInstancing = true };
             Leaves.SetTexture("_BaseMap", Tex("leaves_a")); Leaves.SetTexture("_NormalMap", Tex("leaves_n"));
             Blossom = new Material(Leaves) { name = "Blossom" }; Blossom.SetTexture("_BaseMap", Tex("blossom_a"));
-            Vines = new Material(Leaves) { name = "Vines" }; Vines.SetFloat("_Wind", 1.6f); Vines.SetFloat("_ZOffF", -1); Vines.SetFloat("_ZOffU", -8);
+            Vines = new Material(Leaves) { name = "Vines", enableInstancing = true }; Blossom.enableInstancing = true; Vines.SetFloat("_Wind", 1.6f); Vines.SetFloat("_ZOffF", -1); Vines.SetFloat("_ZOffU", -8);
 
             GlassClear = MakeGlass(new Color(.88f, .93f, .95f, .14f));
             GlassSmoke = MakeGlass(new Color(.85f, .9f, .92f, .22f));

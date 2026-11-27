@@ -64,6 +64,7 @@ namespace VoidStunts
             car.Place(safeP, safeYaw, 1.0f); car.fuel = Mathf.Max(car.fuel, .5f); air = null; airT = 0; onRespawn?.Invoke();
         }
 
+        public Vector3 launchFrom = new(1e6f, 0, 0);
         public void Tick(float dt)
         {
             clock += dt; if (crashT > 0) crashT -= dt;
@@ -81,10 +82,15 @@ namespace VoidStunts
                 if (air == null && airT > .12f) air = new AirInfo { start = pos, maxY = pos.y };
                 if (air != null)
                 {
-                    air.t += dt; air.maxY = Mathf.Max(air.maxY, pos.y);
-                    // integrate rotation in the car's frame; convert to the web build's sign conventions (+pitch = front flip, +yaw = right)
-                    var wl = t.InverseTransformDirection(car.rb.angularVelocity);
-                    air.pitch += wl.x * dt; air.yaw += wl.y * dt; air.roll += wl.z * dt;
+                    air.maxY = Mathf.Max(air.maxY, pos.y);
+                    // flying isn't a trick: its time and its turns don't count (tricks before and after it still do)
+                    if (!car.flying)
+                    {
+                        air.t += dt;
+                        // integrate rotation in the car's frame; convert to the web build's sign conventions (+pitch = front flip, +yaw = right)
+                        var wl = t.InverseTransformDirection(car.rb.angularVelocity);
+                        air.pitch += wl.x * dt; air.yaw += wl.y * dt; air.roll += wl.z * dt;
+                    }
                     if (car.roofHit && !air.crashed && scoringOn) Bail("ROOF FIRST");
                     if (air.t > 3) Goal("air3");
                 }
@@ -149,6 +155,15 @@ namespace VoidStunts
                 var rel = pos - p.c; float al = rel.x * p.d.x + rel.z * p.d.z, sd = rel.x * p.d.z - rel.z * p.d.x;
                 if (Mathf.Abs(al) < p.l / 2 + 1 && Mathf.Abs(sd) < p.w / 2 + .6f && Mathf.Abs(rel.y) < 2.5f)
                 {
+                    if (p.target.HasValue)
+                    {
+                        // sky launch: whatever way you roll on, it throws you on an arc that lands on its target
+                        var tg = p.target.Value; float g = CarController.G, top = Mathf.Max(pos.y, tg.y) + p.apex;
+                        float vy = Mathf.Sqrt(2 * g * (top - pos.y)), tUp = vy / g, tDown = Mathf.Sqrt(2 * Mathf.Max(.1f, top - tg.y) / g);
+                        var hd = new Vector3(tg.x - pos.x, 0, tg.z - pos.z);
+                        car.rb.linearVelocity = hd / (tUp + tDown) + Vector3.up * vy; car.rb.angularVelocity = Vector3.zero;
+                        p.cool = 1.5f; onPad?.Invoke(p); onSfx?.Invoke("pad"); launchFrom = p.c; continue;
+                    }
                     // a pad only fires for a car running with it (within ~40°); crossing it or driving it backwards does nothing
                     float along = hs > 3 ? (vel.x * p.d.x + vel.z * p.d.z) / hs : (fh.x * p.d.x + fh.z * p.d.z) / fl, head = (fh.x * p.d.x + fh.z * p.d.z) / fl;
                     if (along < .76f || head < .7f) { p.cool = .25f; p.ok = 0; continue; }

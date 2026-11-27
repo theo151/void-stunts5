@@ -25,7 +25,7 @@ namespace VoidStunts.EditorTools
     public static class BuildScript
     {
         const string RenderDir = "Assets/Resources/Rendering";
-        public const string Version = "0.13.0";
+        public const string Version = "0.14.0";
 
         [MenuItem("Void Stunts/Configure Project")]
         public static void Configure()
@@ -108,8 +108,36 @@ namespace VoidStunts.EditorTools
         static void SetI(SerializedObject o, string n, int v) { var p = o.FindProperty(n); if (p == null) { Debug.LogWarning("missing " + n); return; } if (p.propertyType == SerializedPropertyType.Enum) p.intValue = v; else p.intValue = v; }
         static void SetF(SerializedObject o, string n, float v) { var p = o.FindProperty(n); if (p != null) p.floatValue = v; else Debug.LogWarning("missing " + n); }
 
+        /// <summary>
+        /// Every material in this game is made at runtime, so a build sees no material using GPU instancing and strips the instanced
+        /// shader variants — and Graphics.RenderMeshInstanced (trees, vine curtains, petals, traffic, birds) then draws nothing.
+        /// Keep all instancing variants, and also save one instanced reference material per shader into Resources so they survive.
+        /// </summary>
+        static void KeepInstancing()
+        {
+            try
+            {
+                var gs = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset");
+                if (gs != null && gs.Length > 0)
+                {
+                    var so = new SerializedObject(gs[0]); var p = so.FindProperty("m_InstancingStripping");
+                    if (p != null) { p.intValue = 2; so.ApplyModifiedPropertiesWithoutUndo(); Debug.Log("VoidStunts: instancing variants = keep all"); }
+                }
+            }
+            catch (Exception e) { Debug.LogWarning("VoidStunts: could not set instancing stripping: " + e.Message); }
+            const string dir = "Assets/Resources/Keep"; Directory.CreateDirectory(dir);
+            foreach (var n in new[] { "VSFoliage", "VSSurface", "VSUnlit", "VSGlass" })
+            {
+                var sh = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Resources/Shaders/" + n + ".shader"); if (sh == null) continue;
+                var path = dir + "/" + n + "_Instanced.mat"; var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (m == null) { m = new Material(sh) { enableInstancing = true }; AssetDatabase.CreateAsset(m, path); } else { m.shader = sh; m.enableInstancing = true; EditorUtility.SetDirty(m); }
+            }
+            AssetDatabase.SaveAssets();
+        }
+
         static void ConfigurePlayer()
         {
+            KeepInstancing();
             var ios = NamedBuildTarget.iOS;
             PlayerSettings.companyName = "Void Stunts"; PlayerSettings.productName = "Void Stunts";
             PlayerSettings.SetApplicationIdentifier(ios, Env("BUNDLE_ID", "com.voidstunts.game"));

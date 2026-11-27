@@ -12,11 +12,12 @@ namespace VoidStunts
     public class TouchInput : MonoBehaviour
     {
         public CarController car; public bool active; public System.Action<string> onVerb; public System.Func<Vector2, bool> blocked;
-        public class Thumb { public int id; public bool left; public Vector2 p0, p; public List<(float t, Vector2 p)> hist = new(); }
+        public class Thumb { public int id; public bool left; public Vector2 p0, p; public float t0; public List<(float t, Vector2 p)> hist = new(); }
+        public System.Action onDoubleTap; float lastTap = -9;
         public readonly Dictionary<int, Thumb> thumbs = new();
         public readonly List<(List<Vector2> pts, float t)> streaks = new();
         const float GZ = 55;
-        float burstT, driftT; bool wasAir; float ppp = 3;
+        float burstT, driftT; bool wasAir, wasFlying; float ppp = 3;
         public static float PointsPerPixel => 1f / Mathf.Max(1, (Screen.dpi > 0 ? Screen.dpi : 460) / 153f);
 
         void Start() { ppp = 1 / PointsPerPixel; }
@@ -26,7 +27,7 @@ namespace VoidStunts
         {
             if (!active || (blocked != null && blocked(px))) return;
             bool left = px.x < Screen.width / 2f; foreach (var t in thumbs.Values) if (t.left == left) return;
-            var p = px / ppp; var th = new Thumb { id = id, left = left, p0 = p, p = p }; th.hist.Add((Now, p)); thumbs[id] = th;
+            var p = px / ppp; var th = new Thumb { id = id, left = left, p0 = p, p = p, t0 = Now }; th.hist.Add((Now, p)); thumbs[id] = th;
         }
         void Move(int id, Vector2 px)
         {
@@ -36,7 +37,14 @@ namespace VoidStunts
         void Up(int id)
         {
             if (!thumbs.TryGetValue(id, out var t)) return; thumbs.Remove(id);
-            float now = Now; var h = t.hist.FindAll(q => now - q.t < 110); if (h.Count < 2) return;
+            float now = Now;
+            // a quick tap (short, barely moved); two within 320 ms = double-tap (toggles flight in the air)
+            if (now - t.t0 < 220 && (t.p - t.p0).magnitude < 14)
+            {
+                if (now - lastTap < 320) { lastTap = -9; onDoubleTap?.Invoke(); } else lastTap = now;
+                return;
+            }
+            var h = t.hist.FindAll(q => now - q.t < 110); if (h.Count < 2) return;
             // screen y is up in Unity; the web build had it down — flip once here
             float dx = t.p.x - h[0].p.x, dy = -(t.p.y - h[0].p.y), dtm = Mathf.Max(16, now - h[0].t), v = Mathf.Sqrt(dx * dx + dy * dy) / dtm;
             if (v < .5f || Mathf.Sqrt(dx * dx + dy * dy) < 22) return;
@@ -85,6 +93,7 @@ namespace VoidStunts
             Thumb L = null, R = null; foreach (var t in thumbs.Values) { if (t.left) L = t; else R = t; }
             // on take-off both thumbs re-anchor where they are — nothing rotates until you move on purpose
             if (air && !wasAir) foreach (var t in thumbs.Values) t.p0 = t.p;
+            if (car.flying != wasFlying) { foreach (var t in thumbs.Values) t.p0 = t.p; wasFlying = car.flying; }
             wasAir = air;
             float lx = L != null ? Mathf.Clamp((L.p.x - L.p0.x) / GZ, -1, 1) : 0, ly = L != null ? Mathf.Clamp((L.p.y - L.p0.y) / GZ, -1, 1) : 0;
             float rx = R != null ? Mathf.Clamp((R.p.x - R.p0.x) / GZ, -1, 1) : 0, rdy = R != null ? -(R.p.y - R.p0.y) : 0;
@@ -97,9 +106,10 @@ namespace VoidStunts
             inp.pitch = air ? Dz(ly) + K(KeyCode.I) - K(KeyCode.K) : 0; inp.roll = air ? Dz(lx) + K(KeyCode.L) - K(KeyCode.J) : 0; inp.spin = air ? Dz(rx) + K(KeyCode.O) - K(KeyCode.U) : 0;
             bool still = false;
             if (L != null && air) { float now = Now; var h = L.hist; still = (now - h[0].t > 150 || h.Count < 3) && (L.p - h[0].p).magnitude < 8 && (L.p - L.p0).magnitude < 14; }
-            inp.@catch = still || (air && Input.GetKey(KeyCode.S));
+            inp.@catch = !car.flying && (still || (air && Input.GetKey(KeyCode.S)));
             if (Input.GetKeyDown(KeyCode.X) && car.grounded >= 2) inp.hop = 6.4f;
             if (Input.GetKeyDown(KeyCode.E)) burstT = .6f;
+            if (Input.GetKeyDown(KeyCode.F)) onDoubleTap?.Invoke();
         }
     }
 }

@@ -22,6 +22,8 @@ namespace VoidStunts.EditorTools
                 if (n.StartsWith("livery") || n.StartsWith("board") || n.StartsWith("sign") || n.StartsWith("banner") || n.StartsWith("ad_")) ti.wrapMode = TextureWrapMode.Clamp;
             }
             ti.SetPlatformTextureSettings(ios);
+            // browser builds: smaller textures keep Safari's tab under its memory limit (ad sheets keep their frames readable)
+            ti.SetPlatformTextureSettings(new TextureImporterPlatformSettings { name = "WebGL", overridden = true, maxTextureSize = n.StartsWith("ad_") ? 2048 : 1024, format = TextureImporterFormat.Automatic, compressionQuality = 50 });
         }
     }
 }

@@ -18,7 +18,7 @@ namespace VoidStunts
         float wipe, dwell, below; int lvl; Camera cam;
         public System.Action<int> onLook;
 
-        public void Init(Camera c) { cam = c; Shader.SetGlobalVector("_VS_Volt", new Vector4(.831f, 1, 0, 1)); Shader.SetGlobalFloat("_VS_LineAmt", 1); Snap(baseLook); }
+        public void Init(Camera c) { cam = c; Shader.SetGlobalVector("_VS_Volt", new Vector4(.831f, 1, 0, 1)); Shader.SetGlobalFloat("_VS_LineAmt", 1); Shader.SetGlobalFloat("_VS_LookAmt", .4f); Snap(baseLook); }
 
         public int[] Ladder()
         {

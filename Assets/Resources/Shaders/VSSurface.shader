@@ -24,6 +24,7 @@ Shader "VoidStunts/Surface"
         _EmissionColor ("Emission", Color) = (0,0,0,0)
         _Cull ("Cull", Float) = 2
         _Toon ("Pixel-mode toon (car)", Float) = 0
+        _MacroBig ("Very large-scale variation", Float) = 0
     }
     SubShader
     {
@@ -32,7 +33,7 @@ Shader "VoidStunts/Surface"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         CBUFFER_START(UnityPerMaterial)
             float4 _BaseMap_ST; float4 _BaseColor; float4 _EmissionColor;
-            float _Tiling, _UVMode, _Hex, _HexContrast, _Macro, _NormalStrength, _Rough, _Metal, _Grime, _Facade, _Strata, _SlopeBlend, _Cull, _Toon;
+            float _Tiling, _UVMode, _Hex, _HexContrast, _Macro, _NormalStrength, _Rough, _Metal, _Grime, _Facade, _Strata, _SlopeBlend, _Cull, _Toon, _MacroBig;
         CBUFFER_END
         float _VS_Pixel;
         ENDHLSL
@@ -88,7 +89,7 @@ Shader "VoidStunts/Surface"
                 if (abs(nWS.y) > 0.5 || prm.x <= 0) return;
                 // keep the untouched wall so far-away facades can fade to a pre-filtered average instead of shimmering
                 float3 albedo0 = albedo; float rough0 = rough, metal0 = metal, ao0 = ao; float3 emission0 = emission;
-                float far = smoothstep(0.12, 0.4, max(fw.x, fw.y)); // window cells smaller than ~3-8 pixels
+                float far = smoothstep(0.04, 0.14, max(fw.x, fw.y)); // per-window detail only while a window is > ~25 px; averaged below ~7 px (no sparkle)
                 float bay = prm.x, storey = prm.y, seed = prm.z, style = prm.w;
                 float2 cell = floor(float2(fu.x / bay, fu.y / storey));
                 float2 f = float2(frac(fu.x / bay), frac(fu.y / storey));
@@ -111,7 +112,7 @@ Shader "VoidStunts/Surface"
                 float lit = step(h, cell.y < 1 ? 0.75 : 0.22);
                 albedo = lerp(albedo, glass, win);
                 albedo = lerp(albedo, albedo * 0.45, saturate(frame));
-                rough = lerp(rough, lerp(0.14, 0.6, blind), win); // not mirror-sharp: avoids sparkling highlights
+                rough = lerp(rough, lerp(0.32, 0.6, blind), win); // satin glass: no sparkling sun glints at a distance
                 metal = lerp(metal, 0.15, win);
                 emission += win * lit * _VS_WindowTint.rgb * _VS_WindowGlow * (0.55 + 0.45 * h2) * (cell.y < 1 ? 1.6 : 1.0);
                 // the wall darkens just under each sill (water and shadow)
@@ -160,6 +161,10 @@ Shader "VoidStunts/Surface"
                 float macro = (n1.r - 0.5) * 0.8 + (n2.g - 0.5) * 0.5 + (n1.b - 0.5) * 0.3;
                 albedo *= 1 + macro * 0.16 * _Macro;
                 albedo *= lerp(1, float3(1.03, 1.0, 0.96), (n1.g - 0.5) * 1.2 * _Macro);
+                // very large-scale variation (hundreds of metres): resurfaced stretches, sun-bleached lanes, warmer and cooler patches
+                float4 n0 = SAMPLE_TEXTURE2D(_NoiseMap, sampler_NoiseMap, wp.xz * (1.0 / 900.0) + float2(0.37, 0.71));
+                float big = (n0.r - 0.5) * 1.1 + (n0.g - 0.5) * 0.6;
+                albedo *= (1 + big * 0.24 * _MacroBig) * lerp(1, float3(1.05, 1.0, 0.94), (n0.b - 0.5) * 1.6 * _MacroBig);
                 float rough = saturate(msk.r * _Rough * (1 + (n2.b - 0.5) * 0.35 * _Macro));
                 float ao = msk.g * i.color.a;
                 float metal = _Metal;
@@ -201,29 +206,6 @@ Shader "VoidStunts/Surface"
                 SurfaceData sd = (SurfaceData)0;
                 sd.albedo = saturate(albedo); sd.metallic = metal; sd.smoothness = 1 - rough; sd.normalTS = nTS;
                 sd.occlusion = ao; sd.emission = emission; sd.alpha = 1;
-                if (_VS_Pixel > 0.5)
-                {
-                    // PIXEL render mode: pixel-art lighting. Normal maps mostly off (at 300 rows they only add noise), light in three
-                    // clean bands, one hard highlight, and on the car a rim band so it reads as a crisp sprite against the city.
-                    float3 nP = normalize(lerp(nWS, normalWS, 0.3 * (1 - _Toon)));
-                    Light Lm = GetMainLight(id.shadowCoord);
-                    float ndl = saturate(dot(nP, Lm.direction)) * Lm.shadowAttenuation;
-                    float band = smoothstep(0.04, 0.1, ndl) * 0.55 + smoothstep(0.45, 0.52, ndl) * 0.45;
-                    float3 amb = SampleSH(nP) * lerp(ao, 1, 0.4);
-                    float3 dif = albedo * (1 - metal * 0.7);
-                    float3 col = dif * (amb * 1.05 + Lm.color * band);
-                    float3 hv = normalize(Lm.direction + id.viewDirectionWS);
-                    float hard = smoothstep(lerp(0.985, 0.93, 1 - rough), lerp(0.99, 0.95, 1 - rough), dot(nP, hv));
-                    col += Lm.color * hard * band * (1 - rough) * lerp(0.35, 1.1, _Toon);
-                    // metals: a two-tone sky/ground reflection instead of a noisy environment probe
-                    float up = nP.y * 0.5 + 0.5;
-                    col += metal * albedo * lerp(amb * 0.5, amb * 1.6, step(0.55, up));
-                    float rim = smoothstep(0.66, 0.7, 1 - saturate(dot(nP, id.viewDirectionWS))) * _Toon;
-                    col += (amb * 0.5 + Lm.color * 0.35) * rim;
-                    col += emission;
-                    col = MixFog(col, id.fogCoord);
-                    return half4(col, 1);
-                }
                 half4 c = UniversalFragmentPBR(id, sd);
                 c.rgb = MixFog(c.rgb, id.fogCoord);
                 return half4(c.rgb, 1);

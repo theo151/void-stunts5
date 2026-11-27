@@ -139,18 +139,22 @@ namespace VoidStunts
             }
             // rocket
             boosting = boostOn;
-            if (boostOn) { rb.AddForce(fwd * (22 * M)); fuel = Mathf.Max(0, fuel - dt * .3f); }
+            if (boostOn && !flying) { rb.AddForce(fwd * (22 * M)); fuel = Mathf.Max(0, fuel - dt * .3f); }
             else if (g >= 2) fuel = Mathf.Min(1, fuel + dt * .2f);
             // hop, flicks
             if (inp.hop > 0 && g >= 2 && !frozen) { rb.AddForce(up * inp.hop, ForceMode.VelocityChange); inp.hop = 0; } else if (g < 2) inp.hop = 0;
             var wl = t.InverseTransformDirection(rb.angularVelocity);
             if (inp.flick.sqrMagnitude > 0)
             {
-                if (g == 0 && !frozen) { wl += inp.flick; wl = new Vector3(Mathf.Clamp(wl.x, -9.5f, 9.5f), Mathf.Clamp(wl.y, -9.5f, 9.5f), Mathf.Clamp(wl.z, -10, 10)); rb.angularVelocity = t.TransformDirection(wl); }
+                if (g == 0 && !frozen && !flying) { wl += inp.flick; wl = new Vector3(Mathf.Clamp(wl.x, -9.5f, 9.5f), Mathf.Clamp(wl.y, -9.5f, 9.5f), Mathf.Clamp(wl.z, -10, 10)); rb.angularVelocity = t.TransformDirection(wl); }
                 inp.flick = Vector3.zero;
             }
+            // flight mode takes over the airborne car entirely
+            if (flying && (g >= 2 || frozen || impact > 9)) flying = false;
+            airBraking = flying && inp.brake > 0;
+            if (flying) FlyStep(dt, boostOn);
             // air control: real torque, stronger with the rocket lit; released axes keep momentum, a still thumb catches
-            if (g == 0 && !frozen)
+            else if (g == 0 && !frozen)
             {
                 float k = boostOn ? 1.3f : 1;
                 var al = new Vector3(inp.pitch * 8 * k, inp.spin * 8.5f * k, -inp.roll * 9.5f * k);
@@ -162,50 +166,51 @@ namespace VoidStunts
                     var e = t.InverseTransformDirection(Vector3.Cross(up, Vector3.up));
                     if (inp.pitch == 0) al.x += e.x * 5; if (inp.roll == 0) al.z += e.z * 5;
                 }
-                float dmp = inp.@catch ? 9 : inp.brake > 0 ? 3.5f : .35f;
+                float dmp = inp.@catch ? 9 : .35f;
                 if (inp.pitch == 0) al.x -= wl.x * dmp; if (inp.spin == 0) al.y -= wl.y * dmp; if (inp.roll == 0) al.z -= wl.z * dmp;
                 rb.AddRelativeTorque(Vector3.Scale(al, IL));
-                Fly(dt, fwd, up, right, boostOn);
             }
-            else { flying = false; airBraking = false; if (g > 0) rb.AddTorque(rb.angularVelocity * (-IL.y * .6f)); }
+            else if (g > 0) rb.AddTorque(rb.angularVelocity * (-IL.y * .6f));
 
             foreach (var w in wheels) w.spin += (w.hit ? w.vlong : w.vlong * .98f) * dt / WR;
         }
 
-        /// <summary>
-        /// Flight: the VS-02's fins act like small wings. While the nose points roughly along the flight path and you aren't mid-flip,
-        /// the path bends toward the nose (so pitch, roll and spin steer the jump like a plane), banking turns it, and the fins carry a
-        /// share of the weight at speed. Brake in the air fires the retro jets: you shed speed fast and the fall softens.
-        /// </summary>
-        void Fly(float dt, Vector3 fwd, Vector3 up, Vector3 right, bool boostOn)
+        // ================= FLIGHT MODE (manual: double-tap in the air) =================
+        // Arcade and predictable: left thumb up/down = climb/dive, sideways = bank and turn; right thumb = throttle, up = boost,
+        // down = air-brake. Let go and the car levels out into a gentle glide. Flight burns the fuel gauge; when it's empty you
+        // can only glide down. Landing (or another double-tap, or a hard hit) ends it.
+        float fSpeed, fYaw, fPitch, fRoll;
+        public bool ToggleFlight()
         {
-            var v = rb.linearVelocity; float spd = v.magnitude; airBraking = inp.brake > 0;
-            if (airBraking)
-            {
-                var h = new Vector3(v.x, 0, v.z); v -= h * Mathf.Min(1, 1.7f * dt);
-                if (v.y < 0) v.y *= 1 - Mathf.Min(1, 1.1f * dt);
-            }
-            float fly = 0;
-            if (spd > 8)
-            {
-                float aoa = Vector3.Dot(fwd, v / spd), tumble = rb.angularVelocity.magnitude;
-                fly = Mathf.Clamp01((aoa - .5f) / .35f) * Mathf.Clamp01((5f - tumble) / 2.5f) * Mathf.Clamp01((spd - 8) / 12);
-                if (fly > 0)
-                {
-                    // the path follows the nose: up to ~110°/s, enough for a sharp turn in the air
-                    v = Vector3.RotateTowards(v, fwd * v.magnitude, (boostOn ? 2.3f : 1.9f) * fly * dt, 0);
-                    // lift: up to a third of gravity at 40 m/s, only while upright-ish
-                    v += Vector3.up * (G * .3f * fly * Mathf.Clamp01(spd / 40) * Mathf.Clamp01(up.y + .15f) * dt);
-                    // bank to turn: rolling the car yaws it around the world vertical, like a plane (unless you're spinning on purpose)
-                    if (inp.spin == 0)
-                    {
-                        var w = rb.angularVelocity; float yawNow = w.y, yawWant = -right.y * 2.6f;
-                        w.y += (yawWant - yawNow) * Mathf.Min(1, 2.5f * fly * dt); rb.angularVelocity = w;
-                    }
-                }
-            }
-            flying = fly > .3f;
-            rb.linearVelocity = v;
+            if (frozen) return false;
+            if (flying) { flying = false; return true; }
+            if (grounded > 0 || fuel < .05f) return false;
+            var v = rb.linearVelocity; var h = new Vector3(v.x, 0, v.z);
+            flying = true; fSpeed = Mathf.Clamp(v.magnitude, 20, 48);
+            fYaw = h.sqrMagnitude > 4 ? Mathf.Atan2(h.x, h.z) * Mathf.Rad2Deg : transform.eulerAngles.y;
+            fPitch = Mathf.Clamp(Mathf.Atan2(v.y, Mathf.Max(1, h.magnitude)) * Mathf.Rad2Deg, -20, 15); fRoll = 0;
+            return true;
+        }
+        void FlyStep(float dt, bool boostOn)
+        {
+            float turn = Mathf.Clamp(inp.roll, -1, 1), climb = Mathf.Clamp(inp.pitch, -1, 1);
+            bool empty = fuel <= 0; if (empty) climb = Mathf.Min(climb, -.2f);
+            fYaw += turn * 70 * dt;
+            fRoll = Mathf.MoveTowards(fRoll, -turn * 32, 120 * dt);
+            float pitchTgt = climb > 0 ? climb * 24 : climb * 32; if (fSpeed < 17) pitchTgt = Mathf.Min(pitchTgt, -10);   // too slow: the nose drops
+            fPitch = Mathf.MoveTowards(fPitch, pitchTgt, 55 * dt);
+            float target = airBraking ? 8 : boostOn ? 46 : inp.gas > 0 ? 34 : 26; target -= Mathf.Max(0, fPitch) * .45f;
+            fSpeed = Mathf.MoveTowards(fSpeed, target, (airBraking ? 20 : 8) * dt);
+            fSpeed -= G * Mathf.Sin(fPitch * Mathf.Deg2Rad) * .35f * dt;
+            fuel = Mathf.Max(0, fuel - dt * (boostOn ? .3f : .06f));
+            var q = Quaternion.Euler(-fPitch, fYaw, fRoll);
+            // steer the body toward the target attitude with angular velocity (no torque fights)
+            var d = q * Quaternion.Inverse(rb.rotation); d.ToAngleAxis(out float ang, out var axis); if (ang > 180) ang -= 360;
+            if (!float.IsNaN(axis.x) && Mathf.Abs(ang) > .01f) rb.angularVelocity = axis * (ang * Mathf.Deg2Rad * 9); else rb.angularVelocity = Vector3.zero;
+            float sink = airBraking ? 3.5f : empty ? 5 : fSpeed < 18 ? 4 : 1.1f;
+            var want = q * Vector3.forward * fSpeed + Vector3.down * sink;
+            var v = rb.linearVelocity + Vector3.up * (G * dt);   // cancel this step's gravity, then ease toward the wanted velocity
+            rb.linearVelocity = Vector3.Lerp(v, want, 1 - Mathf.Exp(-6 * dt));
         }
 
         void OnCollisionEnter(Collision c) => Contact(c);

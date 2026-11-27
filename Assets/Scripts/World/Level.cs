@@ -4,7 +4,7 @@ using UnityEngine;
 namespace VoidStunts
 {
     public class Ring { public Vector3 c, n; public float r; public bool active = true; public float cool, flash, side = float.NaN; public Transform t; public Material led; }
-    public class Pad { public Vector3 c, d; public float w = 6, l = 11, v = 30, cool; public MeshRenderer mr; public float ok = 1; }
+    public class Pad { public Vector3 c, d; public float w = 6, l = 11, v = 30, cool; public MeshRenderer mr; public float ok = 1; public Vector3? target; public float apex = 8; }
     public class AirInfo { public float t, pitch, yaw, roll, maxY; public Vector3 start; public bool crashed; public int rings; }
 
     /// <summary>Everything a level hands to the game: geometry kit, vegetation, rings, pads, spawn, goals.</summary>
@@ -53,7 +53,7 @@ namespace VoidStunts
         {
             facing.y = 0; facing.Normalize(); var r = Vector3.Cross(Vector3.up, facing).normalized; float h = width / 2; var q = Quaternion.LookRotation(facing);
             kit.Box(centre - facing * .5f, new Vector3(width / 2 + .6f, h / 2 + .6f, .45f), q, Lib.Dark, Lib.Dark, Lib.Dark);
-            var c = centre + facing * .02f;
+            var c = centre + facing * .3f;   // 30 cm proud of the frame: no depth fighting at range
             kit.QuadUV(Lib.Ad(ad), c + r * width / 2 - Vector3.up * h / 2, c - r * width / 2 - Vector3.up * h / 2, c - r * width / 2 + Vector3.up * h / 2, c + r * width / 2 + Vector3.up * h / 2,
                 new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1));
             kit.Strip(centre + Vector3.up * (h / 2 + .7f) - r * (width / 2 + .6f) + facing * .1f, centre + Vector3.up * (h / 2 + .7f) + r * (width / 2 + .6f) + facing * .1f, facing, .25f, .1f, Lib.LedWarm);
@@ -80,6 +80,13 @@ namespace VoidStunts
             go.transform.rotation = Quaternion.LookRotation(pad.d, Vector3.up);
             pad.mr = go.GetComponent<MeshRenderer>(); pads.Add(pad);
         }
+        /// <summary>A sky-launch pad: fires the car on a ballistic arc that lands on <paramref name="target"/> (peaking <paramref name="apex"/> m above the higher end).</summary>
+        public void AddLaunch(Vector3 c, Vector3 target, float apex = 8)
+        {
+            var d = target - c; d.y = 0; AddPad(c, d, 0); var p = pads[^1]; p.target = target; p.apex = apex; p.w = 8; p.l = 8;
+            p.mr.sharedMaterial.SetColor("_BaseColor", new Color(1f, .45f, .75f)); p.mr.sharedMaterial.SetFloat("_Intensity", 3f);
+            p.mr.transform.localScale = new Vector3(8 / 6f, 1, 8 / 11f);
+        }
         static Mesh QuadMesh(float w, float l)
         {
             var m = new Geo.M();
@@ -105,13 +112,13 @@ namespace VoidStunts
             float h = word.Length > 2 ? word.Length * 1.35f : 2.2f, w = h * aspect;
             var n = wallNormal.normalized;
             var right = Vector3.Cross(Vector3.up, n).normalized;
-            var center = basePos + Vector3.up * y + (blade ? n * (w / 2 + .5f) : n * .25f);
+            var center = basePos + Vector3.up * y + (blade ? n * (w / 2 + .5f) : n * .45f);
             var face = blade ? right : n; // blade signs face along the street
             // each face sits just outside the sign's dark body (±0.08 m), never inside it or flush with a wall
-            SignFace(mat, center + (blade ? face * .1f : Vector3.zero), Quaternion.LookRotation(-face, Vector3.up), w, h);
+            SignFace(mat, center + (blade ? face * .3f : Vector3.zero), Quaternion.LookRotation(-face, Vector3.up), w, h);
             if (blade)
             {
-                SignFace(mat, center - face * .1f, Quaternion.LookRotation(face, Vector3.up), w, h);
+                SignFace(mat, center - face * .3f, Quaternion.LookRotation(face, Vector3.up), w, h);
                 kit.Box(center, new Vector3(.08f, h / 2 + .15f, w / 2 + .15f), Quaternion.LookRotation(n, Vector3.up), Lib.Dark);
                 kit.Box(basePos + Vector3.up * (y + h / 2 - .2f) + n * .3f, new Vector3(.06f, .06f, .3f), Quaternion.LookRotation(n), Lib.Steel);
             }

@@ -175,34 +175,89 @@ namespace VoidStunts
         int Nearest(Track tr, Vector3 q) { int best = 0; float bd = 1e9f; for (int i = 0; i < tr.Count; i++) { float d = (tr.p[i] - q).sqrMagnitude; if (d < bd) { bd = d; best = i; } } return best; }
 
         /// <summary>
-        /// The underpass: leaves from the left lane after the start (running alongside the main deck, edge to edge), drops under
-        /// the overpass crest, crosses beneath it and rejoins alongside on the right. Shared edges are the main deck's own vertices.
+        /// The underpass, laid out like a real highway split. It runs edge-to-edge alongside the main deck (sharing its exact edge
+        /// vertices), then eases away on smooth curves — every offset starts and ends with zero slope, so there are no kinks —
+        /// dips under the overpass crest, crosses beneath it and eases back in alongside on the other side. Between the decks a
+        /// hatched gore surface fills the V until a barrier nose, so there is never a hole between the two roads.
         /// </summary>
+        const float FZ0 = -84, FZ1 = -50, CZ0 = 140, CZ1 = 158, GORE = 7.5f; const int TAPER = 16;
+        static float SS(float a, float b, float x) { float t = Mathf.Clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); }
+        /// <summary>Lateral offset of the underpass centreline from the main centreline (− = left).</summary>
+        static float OffX(float z) => z < FZ1 ? -W : z < -20 ? -W - 10 * SS(FZ1, -20, z) : z < 105 ? -W - 10 + 52 * SS(-20, 105, z) : z < CZ0 ? W + 10 - 10 * SS(105, CZ0, z) : W;
+        /// <summary>How far the underpass sits below the main deck.</summary>
+        static float Dip(float z) => 11 * (SS(-30, 48, z) - SS(55, 125, z));
+        (Vector3 p, Vector3 r, Vector3 u) MainAtZ(float z)
+        {
+            // the main line runs straight up +z here: interpolate between the two samples that bracket z
+            int i = Nearest(track, new Vector3(0, 40, z)); int j = track.p[i].z <= z ? i : i - 1; j = Mathf.Clamp(j, 0, track.Count - 2);
+            float t = Mathf.InverseLerp(track.p[j].z, track.p[j + 1].z, z);
+            return (Vector3.Lerp(track.p[j], track.p[j + 1], t), Vector3.Lerp(track.r[j], track.r[j + 1], t).normalized, Vector3.Lerp(track.u[j], track.u[j + 1], t).normalized);
+        }
+        Vector3 UnderAt(float z) { var (p, r, _) = MainAtZ(z); return p + r * OffX(z) + Vector3.down * Dip(z); }
+        readonly List<(Vector3 a0, Vector3 a1, Vector3 b0, Vector3 b1)> goreQuads = new();
+        readonly List<(Vector3 p, Vector3 t, float side)> noses = new();
+
         void BuildUnderpass()
         {
-            forkA = (Nearest(track, new Vector3(0, 40, -114)), Nearest(track, new Vector3(0, 40, -80)));
-            joinA = (Nearest(track, new Vector3(0, 41, 128)), Nearest(track, new Vector3(0, 41, 156)));
+            forkA = (Nearest(track, new Vector3(0, 40, FZ0)), Nearest(track, new Vector3(0, 40, FZ1)));
+            joinA = (Nearest(track, new Vector3(0, 41, CZ0)), Nearest(track, new Vector3(0, 41, CZ1)));
             var br = new Track { closed = false, name = "under" };
             void Alongside(int a, int b, float side)
             {
                 for (int i = a; i <= b; i++) { br.p.Add(track.p[i] + track.r[i] * side * W); br.t.Add(track.t[i]); br.r.Add(track.r[i]); br.u.Add(track.u[i]); br.flag.Add(side < 0 ? OPENR : OPENL); }
             }
             Alongside(forkA.a, forkA.b, -1); int lockEnd = br.Count;
-            var mid = new List<Vector3> { br.p[br.Count - 2], br.p[br.Count - 1],
-                new Vector3(-27, 38.5f, -40), new Vector3(-26, 35.5f, 8), new Vector3(0, 34, 40), new Vector3(26, 35.5f, 72), new Vector3(27, 38.5f, 108),
-                track.p[joinA.a] + track.r[joinA.a] * W, track.p[joinA.a + 1] + track.r[joinA.a + 1] * W };
-            var (pts, _) = Resample(mid, false);
-            // drop the duplicated ends of the middle run (they're the locked samples on either side)
-            for (int i = 1; i < pts.Count - 1; i++) { br.p.Add(pts[i]); br.t.Add(Vector3.forward); br.r.Add(Vector3.right); br.u.Add(Vector3.up); br.flag.Add(0); }
+            // the middle: the offset functions, stepped by ~2 m of the branch's own length
+            float z = track.p[forkA.b].z, zEnd = track.p[joinA.a].z; var prev = br.p[^1];
+            while (true)
+            {
+                float dz = .25f, zz = z; Vector3 q = prev;
+                while (zz < zEnd) { zz += dz; q = UnderAt(zz); if (Vector3.Distance(q, prev) >= STEP) break; }
+                if (zz >= zEnd - 1f) break;
+                z = zz; prev = q; br.p.Add(q); br.t.Add(Vector3.forward); br.r.Add(Vector3.right); br.u.Add(Vector3.up); br.flag.Add(0);
+            }
             int lockStart2 = br.Count;
             Alongside(joinA.a, joinA.b, 1);
             for (int i = 0; i < br.Count; i++) { br.s.Add(i * STEP); br.w.Add(W); }
             br.length = br.Count * STEP;
             Frames(br, 0, lockEnd, lockStart2, br.Count);
             paths.Add(br);
-            // the main deck opens on the matching side where the underpass runs alongside
-            for (int i = forkA.a; i <= forkA.b; i++) track.flag[i] |= OPENL;
-            for (int i = joinA.a; i <= joinA.b; i++) track.flag[i] |= OPENR;
+            // where the decks are still close, the facing sides stay open and a gore surface fills between them
+            for (int i = lockEnd; i < lockStart2; i++)
+            {
+                float gap = Mathf.Abs(OffX(br.p[i].z)) - W;
+                if (gap < GORE) br.flag[i] |= OffX(br.p[i].z) < 0 ? OPENR : OPENL;
+            }
+            for (int i = 0; i < track.Count; i++)
+            {
+                float zz = track.p[i].z; if (i < forkA.a || i > joinA.b || Mathf.Abs(track.p[i].x) > 4) continue;
+                float gap = Mathf.Abs(OffX(zz)) - W;
+                if (zz < 40 && gap < GORE) track.flag[i] |= OPENL;
+                if (zz > 40 && gap < GORE) track.flag[i] |= OPENR;
+            }
+            // gore surfaces, built along the branch's own samples so both edges are the decks' exact edges
+            for (int i = lockEnd - 1; i < lockStart2; i++)
+            {
+                float z0 = br.p[i].z, z1 = br.p[i + 1].z; float g0 = Mathf.Abs(OffX(z0)) - W, g1 = Mathf.Abs(OffX(z1)) - W;
+                if (g0 > GORE + .01f && g1 > GORE + .01f) continue;
+                float side = OffX(z0) < 0 ? -1 : 1;
+                var (m0, r0, _) = MainAtZ(z0); var (m1, r1, _) = MainAtZ(z1);
+                Vector3 a0 = m0 + r0 * side * HW, a1 = m1 + r1 * side * HW, b0 = br.p[i] - br.r[i] * side * HW, b1 = br.p[i + 1] - br.r[i + 1] * side * HW;
+                goreQuads.Add((a0, a1, b0, b1));
+            }
+            // lane-gain tapers: the extra lane widens out of the main deck before the split and narrows back in after the merge
+            for (int i = forkA.a - TAPER; i < forkA.a; i++) track.flag[i] |= OPENL;
+            for (int i = joinA.b + 1; i <= joinA.b + TAPER; i++) track.flag[i] |= OPENR;
+            // the barrier noses where the gap reaches GORE
+            for (int i = lockEnd; i < lockStart2 - 1; i++)
+            {
+                float g0 = Mathf.Abs(OffX(br.p[i].z)) - W, g1 = Mathf.Abs(OffX(br.p[i + 1].z)) - W;
+                if ((g0 < GORE) != (g1 < GORE))
+                {
+                    float side = OffX(br.p[i].z) < 0 ? -1 : 1; var (m, r, _) = MainAtZ(br.p[i].z);
+                    var mid = (m + r * side * HW + br.p[i] - br.r[i] * side * HW) / 2; noses.Add((mid, g1 > g0 ? Vector3.forward : Vector3.back, side));
+                }
+            }
         }
 
         // ---------------------------------------------------------------- spatial index over every path
@@ -244,7 +299,7 @@ namespace VoidStunts
             if ((track.flag[i] & GAP) != 0) return true;
             if (shortcutI >= 0 && rejoinI > shortcutI && i > shortcutI - 10 && i < rejoinI + 10) return true;
             if (gapI >= 0 && Mathf.Abs(i - gapI) < 25) return true;
-            if (i > forkA.a - 10 && i < joinA.b + 10) return true;     // the over/under split: either way is fine
+            if (i > forkA.a - TAPER - 6 && i < joinA.b + TAPER + 6) return true;     // the over/under split: either way is fine
             if ((track.flag[i] & PIPE) != 0) return true;               // gates in a pipe would be ridden on the ceiling
             return false;
         }
@@ -484,7 +539,7 @@ namespace VoidStunts
                 {
                     foreach (var f in new[] { 1f, -1f })
                     {
-                        var c = p + u * 11.2f - t * f * .45f; var rr = r * f;
+                        var c = p + u * 11.2f - t * f * .75f; var rr = r * f;
                         K.QuadUV(banner, c - rr * hw - u * 1.3f, c + rr * hw - u * 1.3f, c + rr * hw + u * 1.3f, c - rr * hw + u * 1.3f, new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1));
                     }
                     K.ChamferBox(p + u * 11.2f, new Vector3(hw, 1.35f, .4f), q, .1f, Lib.Dark);
@@ -531,14 +586,58 @@ namespace VoidStunts
             JumpLane(pi - 20, ki, "BIG AIR");
             C.AddRing(airKicker + t * 44 + Vector3.up * 8.5f, t, 6.5f);
         }
+        /// <summary>A lane taper along main samples [a, b]: from nothing to a full lane (grow) or back, on one side, with its own parapet.</summary>
+        void Taper(int a, int b, float side, bool grow)
+        {
+            var colV = new List<Vector3>(); var colT = new List<int>();
+            float Wd(int i) { float t = (i - a) / (float)(b - a); t = t * t * (3 - 2 * t); return W * (grow ? t : 1 - t); }
+            for (int i = a; i < b; i++)
+            {
+                int j = i + 1; Vector3 p0 = track.p[i], p1 = track.p[j], r0 = track.r[i] * side, r1 = track.r[j] * side, u0 = track.u[i], u1 = track.u[j];
+                Vector3 e0 = p0 + r0 * HW, e1 = p1 + r1 * HW, o0 = e0 + r0 * Wd(i), o1 = e1 + r1 * Wd(j);
+                K.RawQuad(Lib.Asphalt, e0, e1, o1, o0, u0, u1, u1, u0, new Vector2(e0.x, e0.z), new Vector2(e1.x, e1.z), new Vector2(o1.x, o1.z), new Vector2(o0.x, o0.z));
+                K.RawQuad(Lib.Dark, e0 - u0 * 1.6f, o0 - u0 * 1.6f, o1 - u1 * 1.6f, e1 - u1 * 1.6f, -u0, -u0, -u1, -u1, Vector2.zero, Vector2.right, Vector2.one, Vector2.up, .7f);
+                int c = colV.Count; colV.AddRange(new[] { e0, e1, o1, o0 }); colT.AddRange(new[] { c, c + 2, c + 1, c, c + 3, c + 2, c, c + 1, c + 2, c, c + 2, c + 3 });
+                // the diagonal parapet with its chamfered cap, LED strip and outer flank
+                var n0 = -r0; Vector3 t0 = o0 + u0 * 1.05f, t1 = o1 + u1 * 1.05f, x0 = o0 + r0 * .7f, x1 = o1 + r1 * .7f;
+                K.RawQuad(Lib.Concrete, o0, o1, t1, t0, n0, -r1, -r1, n0, new Vector2(i * 2, 0), new Vector2(j * 2, 0), new Vector2(j * 2, 1.05f), new Vector2(i * 2, 1.05f));
+                K.RawQuad(Lib.ConcreteWarm, t0, t1, x1 + u1 * .9f, x0 + u0 * .9f, u0, u1, u1, u0, Vector2.zero, Vector2.right, Vector2.one, Vector2.up);
+                K.RawQuad(Lib.ConcreteWarm, x0 + u0 * .9f, x1 + u1 * .9f, x1 - u1 * 1.6f, x0 - u0 * 1.6f, r0, r1, r1, r0, Vector2.zero, Vector2.right, Vector2.one, Vector2.up);
+                c = colV.Count; colV.AddRange(new[] { o0, o1, t1, t0 }); colT.AddRange(new[] { c, c + 2, c + 1, c, c + 3, c + 2, c, c + 1, c + 2, c, c + 2, c + 3 });
+                if (i % 2 == 0) K.Strip(o0 + u0 * .16f - r0 * .02f, o1 + u1 * .16f - r1 * .02f, -r0, .08f, .02f, Lib.LedWarm);
+                Line(p0, p1, track.r[i], track.r[j], u0, u1, side * (HW + Wd(i) - .9f), .1f, paint);
+            }
+            var go = new GameObject("taper"); go.transform.SetParent(K.colliders, false);
+            var m = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 }; m.SetVertices(colV); m.SetTriangles(colT, 0); m.RecalculateNormals();
+            go.AddComponent<MeshCollider>().sharedMesh = m; var st = go.AddComponent<SurfaceTag>(); st.tagName = "track";
+        }
+
         void Gores()
         {
-            // a crash-barrier nose with chevrons where the over/under split and rejoin
-            foreach (var (i, side) in new[] { (forkA.b, -1f), (joinA.a, 1f) })
+            Taper(forkA.a - TAPER, forkA.a, -1, true); Taper(joinA.b, joinA.b + TAPER, 1, false);
+            var colV = new List<Vector3>(); var colT = new List<int>(); int k = 0;
+            foreach (var (a0, a1, b0, b1) in goreQuads)
             {
-                var p = track.p[i] + track.r[i] * side * HW; var t = track.t[i] * (i == forkA.b ? 1 : -1); var q = Quaternion.LookRotation(new Vector3(t.x, 0, t.z));
-                K.ChamferBox(p + Vector3.up * .55f + t * 2.2f, new Vector3(.7f, .55f, 2.2f), q, .25f, Lib.ConcreteWarm, Lib.Volt);
-                K.QuadUV(Lib.LedVolt, p - track.r[i] * .7f + Vector3.up * .2f - t * .05f, p + track.r[i] * .7f + Vector3.up * .2f - t * .05f, p + track.r[i] * .7f + Vector3.up * 1f - t * .05f, p - track.r[i] * .7f + Vector3.up * 1f - t * .05f, Vector2.zero, Vector2.right, Vector2.one, Vector2.up);
+                var n = Vector3.Cross(a1 - a0, b0 - a0).normalized; if (n.y < 0) n = -n;
+                K.RawQuad(Lib.Asphalt, a0, a1, b1, b0, n, n, n, n, new Vector2(a0.x, a0.z), new Vector2(a1.x, a1.z), new Vector2(b1.x, b1.z), new Vector2(b0.x, b0.z));
+                K.RawQuad(Lib.Dark, a0 - Vector3.up * 1.6f, b0 - Vector3.up * 1.6f, b1 - Vector3.up * 1.6f, a1 - Vector3.up * 1.6f, -n, -n, -n, -n, Vector2.zero, Vector2.right, Vector2.one, Vector2.up, .7f);
+                int j = colV.Count; colV.AddRange(new[] { a0, a1, b1, b0 }); colT.AddRange(new[] { j, j + 2, j + 1, j, j + 3, j + 2, j, j + 1, j + 2, j, j + 2, j + 3 });
+                // white hatching across the gore: a stripe on every other strip, edge lines along both decks
+                var c0 = (a0 + b0) / 2; var c1 = (a1 + b1) / 2; float w = Vector3.Distance(a0, b0);
+                if (w > .8f && (k++ % 2 == 0)) { var acr = (b0 - a0).normalized; K.RawQuad(paint, a0 + acr * .4f + n * .02f, a1 + (b1 - a1).normalized * .4f + n * .02f, b1 - (b1 - a1).normalized * .4f + n * .02f, b0 - acr * .4f + n * .02f, n, n, n, n, Vector2.zero, Vector2.right, Vector2.one, Vector2.up); }
+            }
+            if (colT.Count > 0)
+            {
+                var go = new GameObject("gore"); go.transform.SetParent(K.colliders, false);
+                var m = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 }; m.SetVertices(colV); m.SetTriangles(colT, 0); m.RecalculateNormals();
+                go.AddComponent<MeshCollider>().sharedMesh = m; var st = go.AddComponent<SurfaceTag>(); st.tagName = "track";
+            }
+            foreach (var (p, t, side) in noses)
+            {
+                var q = Quaternion.LookRotation(t);
+                K.ChamferBox(p + Vector3.up * .55f + t * 2.6f, new Vector3(1.4f, .55f, 2.6f), q, .5f, Lib.ConcreteWarm, Lib.Volt, "wall", false);
+                var r = Vector3.Cross(Vector3.up, t);
+                K.QuadUV(Lib.LedVolt, p - r * 1.2f + Vector3.up * .25f - t * .02f, p + r * 1.2f + Vector3.up * .25f - t * .02f, p + r * 1.2f + Vector3.up * .95f - t * .02f, p - r * 1.2f + Vector3.up * .95f - t * .02f, Vector2.zero, Vector2.right, Vector2.one, Vector2.up);
             }
             var a = track.p[forkA.a]; C.Sign(a + track.r[forkA.a] * (HW + 1.6f), track.r[forkA.a], 3, "OVER", 0, true);
             C.Sign(a - track.r[forkA.a] * (W + HW + 1.6f), -track.r[forkA.a], 3, "UNDER", 0, true);
@@ -588,7 +687,7 @@ namespace VoidStunts
                     foreach (var sd in new[] { -1f, 1f }) C.Drape(c + t * sd * (w / 2 + .1f) - r * 5 + Vector3.down * .5f, c + t * sd * (w / 2 + .1f) + r * 5 + Vector3.down * .5f, t * sd, .65f, drop, .8f);
                     if (Mathf.Abs(a) > 25 && ((int)(a / 10)) % 3 == 0 && Clear(c.x, c.z) > HW + 6) K.ChamferBox(new Vector3(c.x, (y - 1.2f - 6) / 2, c.z), new Vector3(1.6f, (y + 4.8f) / 2, 1.6f), q, .25f, Lib.Concrete, null, "pillar", false);
                 }
-                var fc = p + Vector3.up * (y - p.y - .2f) - t * (w / 2 + .05f);
+                var fc = p + Vector3.up * (y - p.y - .2f) - t * (w / 2 + .35f);
                 K.QuadUV(bannerSector, fc + r * 12 - Vector3.up * 1.2f, fc - r * 12 - Vector3.up * 1.2f, fc - r * 12 + Vector3.up * .9f, fc + r * 12 + Vector3.up * .9f, new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1));
             }
         }
@@ -664,7 +763,7 @@ namespace VoidStunts
                 float half = face < 2 ? d / 2 : w / 2; var rr = Vector3.Cross(Vector3.up, nrm).normalized;
                 var cc = b + nrm * (half + 1.3f) + Vector3.up * C.R(20, Mathf.Max(24, h * .6f));
                 K.QuadUV(mat2, cc + rr * sw / 2 - Vector3.up * sh / 2, cc - rr * sw / 2 - Vector3.up * sh / 2, cc - rr * sw / 2 + Vector3.up * sh / 2, cc + rr * sw / 2 + Vector3.up * sh / 2, new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1));
-                K.Box(cc - nrm * .45f, new Vector3(sw / 2 + .2f, sh / 2 + .2f, .25f), Quaternion.LookRotation(nrm), Lib.Dark);
+                K.Box(cc - nrm * .75f, new Vector3(sw / 2 + .2f, sh / 2 + .2f, .25f), Quaternion.LookRotation(nrm), Lib.Dark);
                 C.Drape(cc - rr * sw / 2 + Vector3.up * sh / 2 + nrm * .2f, cc + rr * sw / 2 + Vector3.up * sh / 2 + nrm * .2f, nrm, .7f, sh * .7f, .6f);
             }
             else if (detail && C.R() < .2f)

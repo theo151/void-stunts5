@@ -19,7 +19,7 @@ Shader "VoidStunts/Looks"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
             float _VS_From, _VS_To, _VS_WipeR, _VS_Flash, _VS_LineAmt;
-            float4 _VS_WipeC; float4 _VS_Volt; float _VS_Pixel; float4 _VS_Mist; float4 _VS_MistC;
+            float4 _VS_WipeC; float4 _VS_Volt; float _VS_Pixel; float4 _VS_Mist; float4 _VS_MistC; float _VS_LookAmt;
 
             static float2 RES; static float DPR;
             static float3 COL; static float LINE, L, SKY, VOLTM, R;
@@ -187,7 +187,9 @@ Shader "VoidStunts/Looks"
                 float nearW = 1. - smoothstep(.004, .0016, w0);
                 float el = abs(lum(sceneAt(uv - float2(o.x, 0.))) - lum(sceneAt(uv + float2(o.x, 0.)))) + abs(lum(sceneAt(uv - float2(0., o.y))) - lum(sceneAt(uv + float2(0., o.y))));
                 LINE = saturate(max(smoothstep(.01, .04, crease) * nearW, smoothstep(.05, .16, sil)) + smoothstep(.2, .4, el) * .3);
-                float3 c = (PIX && _VS_From < .5) ? COL : look(_VS_From, px, uv);
+                // looks are a seasoning, not a replacement: blend them back toward the real frame
+                float amt = _VS_LookAmt > 0 ? _VS_LookAmt : .4;
+                float3 c = _VS_From < .5 ? lerp(COL, look(0., px, uv), .6) : lerp(COL, look(_VS_From, px, uv), amt);
                 if (_VS_Mist.x > 0 && SKY < .5)
                 {
                     // height mist: exponential density below _VS_Mist.y, integrated along the view ray (camera → pixel)
@@ -204,23 +206,25 @@ Shader "VoidStunts/Looks"
                 }
                 if (PIX)
                 {
-                    // a one-cell outline on the near side of depth silhouettes: the car, the parapets and each tower read as shapes
+                    // the dusk.png recipe: a real lit frame at ~300 rows (URP), reduced to a limited set of flat colours, no dithering.
+                    // Quantize in YCoCg: brightness in ~20 steps, colour in coarse steps, so every atmosphere keeps its own hues.
+                    float Y = dot(c, float3(.25, .5, .25)), Co = dot(c, float3(.5, 0., -.5)), Cg = dot(c, float3(-.25, .5, -.25));
+                    Y = floor(Y * 20. + .5) / 20.; Co = floor(Co * 14. + .5) / 14.; Cg = floor(Cg * 14. + .5) / 14.;
+                    c = saturate(float3(Y + Co - Cg, Y + Cg, Y - Co - Cg));
+                    // only the car (the nearest thing on screen) gets a hairline outline, so it always reads against the city
                     float edgeN = max(max(w0 - wl, w0 - wr), max(w0 - wd, w0 - wu)) / w0;
-                    // near things (the car, the road edge, a passing pillar) get a firmer line than the distant city
-                    float near = 1. - smoothstep(14., 60., 1. / w0);
-                    float ol = smoothstep(lerp(.12, .05, near), lerp(.3, .14, near), edgeN) * (1. - SKY);
-                    c = lerp(c, c * float3(.2, .17, .26), ol * lerp(.7, .95, near));
-                    c = floor(c * 24. + .5) / 24.;   // a gentle posterize: banded light, no dithering noise
+                    float nearCar = 1. - smoothstep(11., 16., 1. / w0);
+                    c = lerp(c, c * float3(.35, .3, .38), smoothstep(.25, .45, edgeN) * nearCar * (1. - SKY) * .8);
                 }
                 if (_VS_WipeR > 0.)
                 {
                     float dd = distance(px, _VS_WipeC.xy), w = 1. - smoothstep(_VS_WipeR - 22. * DPR, _VS_WipeR, dd);
-                    if (w > 0.) c = lerp(c, look(_VS_To, px, uv), w);
+                    if (w > 0.) c = lerp(c, _VS_To < .5 ? COL : lerp(COL, look(_VS_To, px, uv), amt), w);
                     float ring = 1. - smoothstep(0., 1.4 * DPR, abs(dd - _VS_WipeR + 11. * DPR));
-                    c = lerp(c, _VS_Volt.rgb, ring * .85);
+                    c = lerp(c, _VS_Volt.rgb, ring * .35);
                 }
-                if (_VS_From > .5 || _VS_WipeR > 0.) c *= lerp(.86, 1., smoothstep(1.25, .45, length((uv - .5) * float2(asp * .9, 1.))));
-                c = lerp(c, float3(1, 1, 1), _VS_Flash * .35);
+                if (_VS_From > .5 || _VS_WipeR > 0.) c *= lerp(.95, 1., smoothstep(1.25, .45, length((uv - .5) * float2(asp * .9, 1.))));
+                c = lerp(c, float3(1, 1, 1), _VS_Flash * .15);
                 if (!PIX) c += (h12(px + frac(_Time.y) * 91.) - .5) * .01;
                 return half4(SRGBToLinear(saturate(c)), 1);
             }

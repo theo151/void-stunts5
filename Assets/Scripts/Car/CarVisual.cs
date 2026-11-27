@@ -40,10 +40,10 @@ namespace VoidStunts
         };
         public static Color Hex(string h) { ColorUtility.TryParseHtmlString(h, out var c); return c; }
 
-        class Wheel { public Transform steer, spin, la, lb, up, damp, sh, spring, knuckle; public bool front; public float s; }
+        class Wheel { public Transform steer, spin, la, lb, up, damp, sh, spring, knuckle, glow; public bool front; public float s; }
         Transform shell; readonly List<Wheel> wheels = new(); readonly List<Transform> petals = new();
         Material plumeA, plumeB, canopyMat;
-        float heat, on;
+        float heat, on, fold; static Material glowMat;
         public int livery, plume;
         public float[] loftS; // body loft samples (for the clearance check)
         List<float[]> bodyS;
@@ -116,6 +116,11 @@ namespace VoidStunts
                 Geo.Obj("Fender", w.steer, RotZ90(Geo.Cylinder(WV.fenR, WV.fenR, fwid, 40, true, .32f, 2.55f)), Lib.Trim, Vector3.zero);
                 var fl = new List<Vector3>(); for (int i = 0; i <= 24; i++) { float th = .32f + i / 24f * 2.55f; fl.Add(new Vector3(s * (fwid / 2 + .004f), Mathf.Sin(th) * (WV.fenR - .03f), Mathf.Cos(th) * (WV.fenR - .03f))); }
                 Geo.Obj("FenderLed", w.steer, Geo.Tube(fl, 48, .01f, 5), Lib.CarLed, Vector3.zero, default, false);
+                // flight: a hover glow on both wheel faces, scaled to nothing unless the wheels are folded flat
+                if (glowMat == null) { glowMat = new Material(Lib.Emissive) { name = "HoverGlow" }; glowMat.SetColor("_BaseColor", new Color(.55f, 1f, .85f)); glowMat.SetFloat("_Intensity", 2.2f); glowMat.SetFloat("_FarDim", 0); }
+                w.glow = new GameObject("HoverGlow").transform; w.glow.SetParent(w.steer, false);
+                foreach (var sd in new[] { 1f, -1f }) Geo.Obj("Disc", w.glow, Geo.Circle(r * .8f, 32), glowMat, new Vector3(sd * (tw / 2 + .03f), 0, 0), new Vector3(0, sd * Mathf.PI / 2, 0), false);
+                w.glow.localScale = Vector3.zero;
                 Geo.Obj("Stub", w.steer, Geo.Cylinder(.035f, .035f, .2f, 12), Lib.Alu, new Vector3(-s * (tw / 2 + .06f), 0, 0), new Vector3(0, 0, Mathf.PI / 2));
                 w.la = Geo.Obj("ArmA", S, rod, Lib.Graphite, Vector3.zero).transform; w.lb = Geo.Obj("ArmB", S, rod, Lib.Graphite, Vector3.zero).transform; w.up = Geo.Obj("Link", S, rod, Lib.Graphite, Vector3.zero).transform;
                 w.damp = Geo.Obj("Damper", S, rod, Lib.Alu, Vector3.zero).transform; w.sh = Geo.Obj("Shaft", S, rod, Lib.Ink, Vector3.zero).transform; w.spring = Geo.Obj("Spring", S, helix, Lib.Spring, Vector3.zero).transform;
@@ -224,16 +229,19 @@ namespace VoidStunts
         static void AimSpring(Transform m, Vector3 a, Vector3 b) { var d = b - a; float L = d.magnitude; if (L < 1e-5f) return; m.localPosition = a + d * .5f; m.localRotation = Quaternion.FromToRotation(Vector3.up, d / L); m.localScale = new Vector3(1, L, 1); }
 
         /// <param name="hubY">visual hub height per wheel (shell space, before clamping)</param>
-        public void Pose(float[] hubY, float[] spin, float steer, bool boosting, bool braking, float dt)
+        public void Pose(float[] hubY, float[] spin, float steer, bool boosting, bool braking, float dt, bool flight = false)
         {
+            // flight form: the wheels fold flat into hover pods (tucked in and up), glow underneath; the LEDs cool to a mint tint
+            fold = Mathf.MoveTowards(fold, flight ? 1 : 0, dt * (flight ? 3.2f : 5f)); float fe = fold * fold * (3 - 2 * fold);
             for (int i = 0; i < 4; i++)
             {
                 var w = wheels[i]; float s = w.s, tw = w.front ? WV.fw : WV.rw;
                 float cy = Mathf.Clamp(hubY[i], WV.cyMin, WV.cyMax), cx = s * (w.front ? WV.fx : WV.rx), cz = w.front ? WV.fz : WV.rz;
                 float kx = s * (Mathf.Abs(cx) - (tw / 2 + .09f)), bi = s * (w.front ? .36f : .55f);
-                w.steer.localPosition = new Vector3(cx, cy, cz);
+                w.steer.localPosition = new Vector3(cx - s * .1f * fe, Mathf.Lerp(cy, WV.cyMax + .04f, fe), cz);
                 // inside the mirrored shell a +y rotation turns toward the car's left, so right steer is negative here
-                w.steer.localRotation = Geo.EulerXYZ(new Vector3(0, w.front ? -Mathf.Clamp(steer, -WV.steerMax, WV.steerMax) : 0, 0));
+                w.steer.localRotation = Geo.EulerXYZ(new Vector3(0, w.front ? -Mathf.Clamp(steer, -WV.steerMax, WV.steerMax) * (1 - fe) : 0, 0)) * Quaternion.AngleAxis(-s * 90 * fe, Vector3.forward);
+                w.glow.localScale = Vector3.one * (fe < .02f ? 0 : fe);
                 w.spin.localRotation = Geo.EulerXYZ(new Vector3(spin[i], 0, 0));
                 var K = new Vector3(kx, cy - .1f, cz);
                 Aim(w.la, new Vector3(bi, -.22f, cz + .24f), K, .022f); Aim(w.lb, new Vector3(bi, -.22f, cz - .24f), K, .022f);
@@ -253,6 +261,8 @@ namespace VoidStunts
             Lib.Core.SetColor("_BaseColor", new Color(core.x, core.y, core.z).gamma); Lib.Core.SetFloat("_Intensity", 1);
             Lib.Nozzle.SetColor("_EmissionColor", (new Color(bs.sheath.x, bs.sheath.y, bs.sheath.z) * heat * .07f).gamma);
             Lib.TailLed.SetFloat("_Intensity", 3f * (braking ? 1.4f : .55f));
+            Lib.CarLed.SetColor("_BaseColor", Color.Lerp(Color.white, new Color(.6f, 1f, .88f), fe));
+            if (glowMat != null) glowMat.SetFloat("_Intensity", 1.4f + .9f * Mathf.Sin(Time.time * 7) * .25f + (boosting ? 1 : 0));
             Lib.TailX.SetColor("_BaseColor", (braking ? new Color(3f, .3f, .3f) : new Color(.9f, .08f, .08f)).gamma);
         }
         public float PlumeOn => on;

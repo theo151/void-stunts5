@@ -21,15 +21,17 @@ namespace VoidStunts
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Boot() { if (FindFirstObjectByType<Game>() == null) new GameObject("VoidStunts").AddComponent<Game>(); }
 
+        public static Game I;
         void Awake()
         {
+            I = this;
             Settings.Load();
             Time.fixedDeltaTime = 1 / 120f; Physics.gravity = new Vector3(0, -CarController.G, 0); Physics.defaultSolverIterations = 8; Physics.queriesHitBackfaces = true; // belt and braces: wheel rays see every mesh-collider face
             Screen.sleepTimeout = SleepTimeout.NeverSleep; Input.multiTouchEnabled = true;
             Lib.Init(); UIKit.Init();
 
             var cg = new GameObject("Camera"); cg.transform.SetParent(transform, false); camera3d = cg.AddComponent<Camera>(); cg.tag = "MainCamera";
-            camera3d.nearClipPlane = .3f; camera3d.farClipPlane = 3400; // near .3: 3× more depth precision (WebGL has no reversed-Z)
+            camera3d.nearClipPlane = .5f; camera3d.farClipPlane = 3400; // near .3: 3× more depth precision (WebGL has no reversed-Z)
             camera3d.clearFlags = CameraClearFlags.Skybox; camera3d.allowHDR = true;
             var cd = camera3d.GetUniversalAdditionalCameraData(); cd.renderPostProcessing = true; cd.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing; cd.antialiasingQuality = AntialiasingQuality.Medium;
             cg.AddComponent<AudioListener>();
@@ -46,6 +48,7 @@ namespace VoidStunts
 
             cam = cg.AddComponent<ChaseCamera>(); cam.cam = camera3d; cam.car = car;
             input = gameObject.AddComponent<TouchInput>(); input.car = car; input.onVerb = v => { sound.Sfx("trick"); Haptics.Play(Haptics.Kind.Selection); CoachDone(v); };
+            input.onDoubleTap = () => { if (state != State.Play && state != State.Free) return; if (car.ToggleFlight()) { sound.Sfx("mode"); Haptics.Play(Haptics.Kind.Light); if (car.flying) { ui.Toast("FLIGHT · LEFT THUMB STEERS · DOUBLE-TAP TO DROP"); CoachDone("flight"); } } };
             sound = new GameObject("Audio").AddComponent<SynthAudio>(); sound.transform.SetParent(transform, false); sound.muted = !Settings.sound;
             fx = new GameObject("Fx").AddComponent<Fx>(); fx.transform.SetParent(transform, false); fx.Init();
             ui = new GameObject("UI").AddComponent<GameUI>(); ui.transform.SetParent(transform, false); ui.game = this; ui.Build();
@@ -154,7 +157,7 @@ namespace VoidStunts
         static readonly (string verb, string text)[] COACH = {
             ("gas", "RIGHT THUMB · HOLD FOR GAS"), ("steer", "LEFT THUMB · SLIDE SIDEWAYS TO STEER"), ("boost", "RIGHT THUMB · SLIDE OR FLICK UP FOR ROCKET"),
             ("hop", "LEFT THUMB · FLICK UP TO HOP"), ("flick", "IN THE AIR · SLIDE OR FLICK TO ROTATE · HOLD STILL TO CATCH"),
-            ("fly", "IN THE AIR · NOSE FORWARD, TILT TO BANK AND TURN LIKE A PLANE"), ("airbrake", "IN THE AIR · RIGHT THUMB DOWN TO AIR-BRAKE") };
+            ("flight", "IN THE AIR · DOUBLE-TAP TO FLY") };
         void CoachDone(string v) { if (coachStep < COACH.Length && COACH[coachStep].verb == v) { coachStep++; coachT = 0; } }
         void CoachTick(float dt)
         {
@@ -164,8 +167,6 @@ namespace VoidStunts
             if (c.verb == "steer" && Mathf.Abs(car.inp.steer) > .3f && coachT > .8f) CoachDone("steer");
             if (c.verb == "boost" && car.boosting) CoachDone("boost");
             if (c.verb == "flick" && car.grounded == 0 && (car.inp.pitch != 0 || car.inp.roll != 0 || car.inp.spin != 0)) CoachDone("flick");
-            if (c.verb == "fly" && car.flying && Mathf.Abs(car.inp.roll) > .3f && coachT > .6f) CoachDone("fly");
-            if (c.verb == "airbrake" && car.airBraking) CoachDone("airbrake");
             ui.Coach(coachStep < COACH.Length ? COACH[coachStep].text : "");
         }
 
@@ -197,7 +198,7 @@ namespace VoidStunts
 
             // visual: wheels, steering, plume
             car.HubHeights(hubY, spin); previewBoost = Mathf.Max(0, previewBoost - dt);
-            visual.Pose(hubY, spin, car.steerAngle, car.boosting || previewBoost > 0, car.inp.brake > 0, dt);
+            visual.Pose(hubY, spin, car.steerAngle, car.boosting || previewBoost > 0, car.inp.brake > 0, dt, car.flying);
             sound.Drive(car, state == State.Play || state == State.Free || state == State.Count);
             fx.Tick(dt, ctx); if (builtLevel >= 0) Levels[builtLevel].Tick(dt);
         }
